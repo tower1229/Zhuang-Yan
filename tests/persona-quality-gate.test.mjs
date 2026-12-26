@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 const require = createRequire(import.meta.url);
 const { runPersonaQualityGate } = require("../dist/src/quality/quality_gate.js");
@@ -241,4 +242,139 @@ test("quality gate validates IDENTITY name alignment, closeness_preference fallb
   assert.equal(llmDegrade.ok, true);
   assert.equal(llmDegrade.llm_reviewed, false);
   assert.ok(llmDegrade.warnings.some((w) => /utility model timeout/.test(w)));
+});
+
+test("the draft must agree on every shared identity fact, including closeness preference", async () => {
+  for (const label of ["Age", "Gender", "MBTI", "City", "Home Country", "Home Timezone", "Language"]) {
+    const files = buildValidDraftFiles();
+    files["IDENTITY.md"] = files["IDENTITY.md"].replace(new RegExp(`^- ${label}:.*$`, "m"), `- ${label}: conflicting`);
+    const result = await runPersonaQualityGate({ files });
+    assert.equal(result.ok, false, label);
+    assert.match(result.errors.join(" "), /does not match PERSONA_PROFILE/);
+  }
+  const files = buildValidDraftFiles();
+  files["USER.md"] = files["USER.md"].replace("respectful", "reserved");
+  assert.match((await runPersonaQualityGate({ files })).errors.join(" "), /closeness_preference conflicts/);
+});
+
+test("the fixed Base Directives are required, while repeated custom English prose still fails", async () => {
+  const files = buildValidDraftFiles();
+  const soul = files["SOUL.md"];
+  files["SOUL.md"] = soul.replace(/^- Speak from lived.*$/m, "- Speak from lived experience.");
+  assert.match((await runPersonaQualityGate({ files })).errors.join(" "), /Base Directives/);
+  const repeated = "I often pause before answering when the room goes quiet.";
+  files["SOUL.md"] = soul + "\n" + repeated;
+  const res = await runPersonaQualityGate({
+    files, isRebuild: true,
+    previousSnapshot: { profile_text: "", soul_text: "## Continuity\n" + repeated, memory_text: "" },
+  });
+  assert.match(res.errors.join(" "), /8 consecutive English words/);
+});
+
+test("a full SOUL template with fresh custom prose passes a rebuild across LF and CRLF", async () => {
+  const template = readFileSync(new URL("../references/runtime-context/SOUL.template.md", import.meta.url), "utf8")
+    .replace(/\r\n/g, "\n");
+  const soul = (intro, core) => template
+    .replace("${persona_origin_paragraph}", intro)
+    .replace("<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:END -->", "- " + core + "\n$&");
+  const previous = soul("我在海边的旧造船厂长大，风一吹就能听到木板轻轻颤动。", "我喜欢在沙滩上捡贝壳。");
+  const next = soul("我少年时代住在山谷深处的一间小木屋里，每天追着第一班车去画室。", "我常常在雨天独自喝咖啡。");
+  const result = await runPersonaQualityGate({
+    files: buildValidDraftFiles({ soul: next.replace(/\n/g, "\r\n") }),
+    isRebuild: true, previousSnapshot: { profile_text: "", memory_text: "", soul_text: previous },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+});
+
+test("duplicate identity facts, ambiguous support blocks and unprovided pronouns fail validation", async () => {
+  const files = buildValidDraftFiles();
+  files["IDENTITY.md"] = "- Age: 18\n" + files["IDENTITY.md"];
+  files["USER.md"] += "- Support reception mode:\n  - expressiveness: high\n";
+  const result = await runPersonaQualityGate({
+    files, interview: { user_facts: { pronouns_asked: true }, support_reception_mode: {} },
+  });
+  assert.match(result.errors.join(" "), /duplicate field: age/);
+  assert.match(result.errors.join(" "), /one structured/);
+  assert.match(result.errors.join(" "), /Pronouns conflicts/);
+});
+
+test("optional review respects a negative decision even without a usable explanation", async () => {
+  for (const issues of [[], ["  "], undefined, "missing", [null]]) {
+    const result = await runPersonaQualityGate({
+      files: buildValidDraftFiles(),
+      enableLlmQualityReview: true,
+      llmRuntime: { complete: async () => ({ text: JSON.stringify({ pass: false, issues }) }) },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.llm_reviewed, true);
+    assert.match(result.errors.join(" "), /review rejected draft/);
+  }
+});
+
+test("unusable optional reviews degrade visibly without claiming success", async () => {
+  for (const text of ["", "not JSON", "{}", '[{"pass":true,"issues":[]}]',
+    '{"pass":"true","issues":[]}', '{"pass":true}', '{"pass":true,"issues":[3]}']) {
+    const result = await runPersonaQualityGate({
+      files: buildValidDraftFiles(),
+      enableLlmQualityReview: true,
+      llmRuntime: { complete: async () => ({ text }) },
+    });
+    assert.equal(result.ok, true, text);
+    assert.equal(result.llm_reviewed, false, text);
+    assert.match(result.warnings.join(" "), /review degraded/, text);
+  }
+});
+
+test("consistency validation leaves its input unchanged when USER supplies a fallback", async () => {
+  const { validateDraftConsistency } = require("../dist/src/quality/draft_consistency.js");
+  const files = buildValidDraftFiles();
+  const { contract } = await runPersonaQualityGate({ files });
+  delete contract.soul.closeness_preference;
+  Object.freeze(contract.soul);
+  const errors = [];
+  const resolved = validateDraftConsistency(files["IDENTITY.md"], files["USER.md"], contract, errors);
+  assert.deepEqual(errors, []);
+  assert.equal(contract.soul.closeness_preference, undefined);
+  assert.equal(resolved.soul.closeness_preference, "respectful");
+});
+
+test("enabled review reports missing runtime and accepts a well-formed fenced decision", async () => {
+  const params = { files: buildValidDraftFiles(), enableLlmQualityReview: true };
+  const missing = await runPersonaQualityGate(params);
+  assert.equal(missing.ok, true);
+  assert.equal(missing.llm_reviewed, false);
+  assert.match(missing.warnings.join(" "), /review degraded/);
+  const reviewed = await runPersonaQualityGate({
+    ...params,
+    llmRuntime: { complete: async () => ({ text: '```json\n{"pass":true,"issues":[]}\n```' }) },
+  });
+  assert.equal(reviewed.ok, true);
+  assert.equal(reviewed.llm_reviewed, true);
+  assert.deepEqual(reviewed.warnings, []);
+});
+
+test("legacy and draft validation share rhythm checks but retain distinct completeness rules", () => {
+  const { validateProfile } = require("../dist/src/quality/profile_validation.js");
+  const valid = buildValidDraftFiles()["persona/PERSONA_PROFILE.md"];
+  const legacy = valid.replace(/^- persona_id:.*$/m, "");
+  assert.deepEqual(validateProfile(legacy, "legacy").errors, []);
+  assert.match(validateProfile(legacy, "draft").errors.join(" "), /persona_id/);
+  const rhythmLine = /^- world_rhythm_constraints:.*$/m;
+  const malformed = valid.replace(rhythmLine, "- world_rhythm_constraints: {bad}");
+  const fenced = valid.replace(rhythmLine, "```yaml\nworld_rhythm_constraints: {bad}\n```");
+  for (const mode of ["draft", "legacy"]) {
+    assert.match(validateProfile(malformed, mode).errors.join(" "), /world_rhythm_constraints/);
+    assert.match(validateProfile(fenced, mode).errors.join(" "), /world_rhythm_constraints/);
+    const corrected = fenced.replace("{bad}", '{"sleep":{"start":"22:15","end":"07:30"}}');
+    assert.deepEqual(validateProfile(corrected, mode).contract.world_rhythm_constraints, {
+      sleep: { start: "22:15", end: "07:30" },
+    });
+    const indented = fenced.replace(" {bad}", "\n  sleep: { start: '22:15', end: '07:30' }\n  dinner: { start: '18:30', end: '19:00' }");
+    const checked = validateProfile(indented, mode);
+    assert.deepEqual(checked.errors, []);
+    assert.deepEqual(checked.contract.world_rhythm_constraints, {
+      sleep: { start: "22:15", end: "07:30" },
+      dinner: { start: "18:30", end: "19:00" },
+    });
+  }
 });

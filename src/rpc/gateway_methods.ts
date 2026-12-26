@@ -1,38 +1,21 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { isPlainRecord, readOptionalString } from "../lib/guards";
-import {
-  ALLOWED_PATCH_TYPES,
-  PERSONA_PATCH_VERSION,
-  PERSONA_PLUGIN_VERSION,
-  PERSONA_PROTOCOL_VERSION,
-  RHYTHM_ACTIVITY_KEYS,
-} from "../plugin_metadata";
+import { getPersonaCapabilities } from "../contracts/capabilities";
+import { PERSONA_PLUGIN_VERSION } from "../plugin_metadata";
 import {
   buildPersonaContractFromProfile,
   parsePersonaProfileMarkdown,
 } from "../profile/profile_markdown";
 import { readTextFileIfExists, resolveWorkspaceFilePath } from "../profile/workspace_files";
-import { PERSONA_AFTER_TOOL_CALL_PROTOCOL } from "../runtime/after_tool_call_effect";
 import type { PersonaLifecycleService } from "../runtime/persona_lifecycle_service";
-import { resolveAgentId, resolveWorkspaceDir } from "../runtime/workspace_resolver";
-import type { PersonaCapabilities } from "../types/persona_contract";
+import { resolveAgentId, resolveBoundWorkspace, WorkspaceScopeError } from "../runtime/workspace_resolver";
 
-export function getPersonaCapabilities(): PersonaCapabilities {
-  return {
-    protocol_version: PERSONA_PROTOCOL_VERSION,
-    patch_version: PERSONA_PATCH_VERSION,
-    allowed_change_types: ALLOWED_PATCH_TYPES,
-    rhythm_activity_keys: RHYTHM_ACTIVITY_KEYS,
-    transport: "gateway_rpc",
-    transports: ["after_tool_call", "gateway_rpc"],
-    after_tool_call_protocol: PERSONA_AFTER_TOOL_CALL_PROTOCOL,
-  };
-}
+export { getPersonaCapabilities };
 
 export interface PersonaRpcHandlers {
   handleContractGet: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  handleEffectPrepare: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  handleEffectCommit: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  handleEffectPrepare: (params: Record<string, unknown>) => ReturnType<PersonaLifecycleService["prepareEffect"]>;
+  handleEffectCommit: (params: Record<string, unknown>) => ReturnType<PersonaLifecycleService["commitReceiptAndSync"]>;
 }
 
 function createPersonaRpcHandlers(deps: {
@@ -42,13 +25,19 @@ function createPersonaRpcHandlers(deps: {
 }): PersonaRpcHandlers {
   const { api, lifecycleService, receiptTtlMs } = deps;
 
+  function boundScope(params: Record<string, unknown>) {
+    const agent = readOptionalString(params.agentId);
+    const workspace = readOptionalString(params.workspaceDir);
+    if ((params.agentId !== undefined && !agent) || (params.workspaceDir !== undefined && !workspace)) {
+      throw new WorkspaceScopeError("invalid_workspace_scope");
+    }
+    const agentId = resolveAgentId({ agentId: agent });
+    return { agentId, workspaceDir: resolveBoundWorkspace(api, agentId, workspace) };
+  }
+
   return {
     async handleContractGet(params) {
-      const workspaceDir = resolveWorkspaceDir(api, {
-        workspaceDir: readOptionalString(params.workspaceDir),
-        agentId: readOptionalString(params.agentId),
-      });
-      const agentId = resolveAgentId({ agentId: readOptionalString(params.agentId) });
+      const { agentId, workspaceDir } = boundScope(params);
       const record = await lifecycleService.getRecord(workspaceDir, agentId);
       const capabilities = getPersonaCapabilities();
 
@@ -84,18 +73,17 @@ function createPersonaRpcHandlers(deps: {
     },
 
     async handleEffectPrepare(params) {
-      const workspaceDir = resolveWorkspaceDir(api, {
-        workspaceDir: readOptionalString(params.workspaceDir),
-        agentId: readOptionalString(params.agentId),
-      });
-      const agentId = resolveAgentId({ agentId: readOptionalString(params.agentId) });
+      const { agentId, workspaceDir } = boundScope(params);
       const transitionEventId = readOptionalString(params.transition_event_id) ?? "";
       const expectedRevision =
-        typeof params.expected_revision === "number" && Number.isInteger(params.expected_revision)
+        typeof params.expected_revision === "number" && Number.isSafeInteger(params.expected_revision) && params.expected_revision >= 0
           ? params.expected_revision
           : undefined;
 
-      const result = await lifecycleService.prepareEffect({
+      if (params.expected_revision !== undefined && expectedRevision === undefined) {
+        return { status: "rejected", reason: "invalid_expected_revision" };
+      }
+      return lifecycleService.prepareEffect({
         workspaceDir,
         agentId,
         transitionEventId,
@@ -103,28 +91,21 @@ function createPersonaRpcHandlers(deps: {
         expectedRevision,
         receiptTtlMs,
       });
-
-      return result as unknown as Record<string, unknown>;
     },
 
     async handleEffectCommit(params) {
-      const workspaceDir = resolveWorkspaceDir(api, {
-        workspaceDir: readOptionalString(params.workspaceDir),
-        agentId: readOptionalString(params.agentId),
-      });
-      const agentId = resolveAgentId({ agentId: readOptionalString(params.agentId) });
+      const { agentId, workspaceDir } = boundScope(params);
       const receiptId = readOptionalString(params.receipt_id) ?? "";
       const transitionEventId = readOptionalString(params.transition_event_id) ?? "";
       const patchDigest = readOptionalString(params.patch_digest) ?? "";
 
-      const result = await lifecycleService.commitReceiptAndSync({
+      return lifecycleService.commitReceiptAndSync({
         workspaceDir,
         agentId,
         receiptId,
         transitionEventId,
         patchDigest,
       });
-      return result as unknown as Record<string, unknown>;
     },
   };
 }
@@ -141,50 +122,34 @@ export function registerPersonaGatewayMethods(deps: {
     return handlers;
   }
 
-  api.registerGatewayMethod(
-    "persona.contract.get",
-    async ({ params, respond }) => {
-      if (params !== undefined && !isPlainRecord(params)) {
-        respond(false, undefined, {
-          code: "INVALID_REQUEST",
-          message: "persona.contract.get params must be an object",
-        });
+  const methods = [
+    ["persona.contract.get", handlers.handleContractGet, "operator.read"],
+    ["persona.effect.prepare", handlers.handleEffectPrepare, "operator.write"],
+    ["persona.effect.commit", handlers.handleEffectCommit, "operator.write"],
+  ] as const;
+  for (const [name, handler, scope] of methods) {
+    api.registerGatewayMethod(name, async ({ params, respond }) => {
+      const input = name === "persona.contract.get" && params === undefined ? {} : params;
+      if (!isPlainRecord(input)) {
+        respond(false, undefined, { code: "INVALID_REQUEST", message: `${name} params must be an object` });
         return;
       }
-      respond(true, await handlers.handleContractGet(params ?? {}));
-    },
-    { scope: "operator.read" },
-  );
-
-  api.registerGatewayMethod(
-    "persona.effect.prepare",
-    async ({ params, respond }) => {
-      if (!isPlainRecord(params)) {
-        respond(false, undefined, {
-          code: "INVALID_REQUEST",
-          message: "persona.effect.prepare params must be an object",
-        });
+      let response;
+      try {
+        response = await handler(input);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof WorkspaceScopeError) {
+          respond(false, undefined, { code: "INVALID_REQUEST", message });
+        } else {
+          api.logger?.warn?.(`${name} failed: ${message}`);
+          respond(false, undefined, { code: "UNAVAILABLE", message: "Persona unavailable. Check /persona doctor." });
+        }
         return;
       }
-      respond(true, await handlers.handleEffectPrepare(params));
-    },
-    { scope: "operator.write" },
-  );
-
-  api.registerGatewayMethod(
-    "persona.effect.commit",
-    async ({ params, respond }) => {
-      if (!isPlainRecord(params)) {
-        respond(false, undefined, {
-          code: "INVALID_REQUEST",
-          message: "persona.effect.commit params must be an object",
-        });
-        return;
-      }
-      respond(true, await handlers.handleEffectCommit(params));
-    },
-    { scope: "operator.write" },
-  );
+      respond(true, response);
+    }, { scope });
+  }
 
   return handlers;
 }

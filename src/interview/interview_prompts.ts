@@ -1,35 +1,12 @@
+import { nextMissingSupportField, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
 import { readTextFileIfExists, resolveWorkspaceFilePath } from "../profile/workspace_files";
 import type {
   InterviewSessionState,
   StoredPersonaRecordV2,
-  SupportReceptionMode,
 } from "../types/persona_contract";
 import { readMbtiReferenceMarkdown, readSoulTemplateMarkdown } from "./mbti_lookup";
 
-export const SUPPORT_MODE_ORDER: readonly (keyof SupportReceptionMode)[] = [
-  "expressiveness",
-  "pacing",
-  "closeness_preference",
-  "emotional_intensity_tolerance",
-  "first_need_when_distressed",
-];
-
-export const SUPPORT_MODE_VALUES: Record<keyof SupportReceptionMode, readonly string[]> = {
-  expressiveness: ["low", "medium", "high"],
-  pacing: ["slow", "medium", "fast"],
-  closeness_preference: ["reserved", "respectful", "proactive"],
-  emotional_intensity_tolerance: ["low", "medium", "high"],
-  first_need_when_distressed: ["emotion_first", "clarity_first", "mixed"],
-};
-
-export function nextMissingSupportField(
-  mode: Partial<SupportReceptionMode>,
-): keyof SupportReceptionMode | null {
-  for (const field of SUPPORT_MODE_ORDER) {
-    if (!mode[field]) return field;
-  }
-  return null;
-}
+export { nextMissingSupportField, SUPPORT_MODE_ORDER, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
 
 export function detectExplicitInitIntent(
   userMessage: string,
@@ -151,12 +128,14 @@ export function buildActiveInterviewInjection(
   }
 
   if (state.step === 7) {
-    const gap = workspaceDir ? inspectUserMdGaps(workspaceDir) : undefined;
+    const gap = workspaceDir && state.existing_targets.includes("USER.md")
+      ? inspectUserMdGaps(workspaceDir)
+      : undefined;
     const gapSummary = gap
       ? gap.exists
         ? `Existing USER.md gap-check: present=[${gap.present.join(", ")}], missing=[${gap.missing.join(", ")}]${gap.timezone ? ` (existing Timezone=${gap.timezone})` : ""}.`
         : "No existing USER.md found; collect What to call them, Pronouns (must explicitly ask), and optional durable notes/boundaries."
-      : "Check existing USER.md for What to call them, Pronouns, Timezone, and Support reception mode.";
+      : "No USER.md was confirmed for reading. Collect missing facts without opening existing files.";
     return [
       header,
       "Step 7 (USER.md gap-check): ask only for missing user-side facts (What to call them, Pronouns if not yet asked, and optional durable notes/boundaries; do not push for Timezone unless offered).",
@@ -182,8 +161,9 @@ export function buildActiveInterviewInjection(
     `Draft all 5 files from scratch (do NOT copy old prose) and submit via ${commitTool}.`,
     `Locked facts: human_mbti=${state.human_mbti}, persona_mbti=${state.persona_mbti}, gender=${state.persona_gender}, name=${state.persona_name}, age=${state.persona_age}, support_reception_mode=${JSON.stringify(state.support_reception_mode)}, user_facts=${JSON.stringify(state.user_facts)}.`,
     `Lookup package: ${JSON.stringify(state.lookup_result ?? {})}`,
-    "Quality gate rules: PERSONA_PROFILE.md must have all 8 canonical H2 sections + rich fields + `- must:`/`- should:`/`- avoid:` lists; SOUL.md must follow SOUL.template.md with an Origin Paragraph and no generic AI filler; MEMORY.md must have 4 sections and no relationship labels; USER.md must record all 5 support_reception_mode fields.",
-    "After commit succeeds, inspect lifecycle_event (protocol: persona_lifecycle_v2): if avatar_missing is true, guide triggering stella-selfie with lifecycle_event.avatar_prompt_seed to generate the initial portrait and update only IDENTITY.md's Avatar: line.",
+    "Include all 8 canonical PROFILE sections, rich fields and must/should/avoid lists. Match the locked facts across PROFILE, IDENTITY and USER, including all five support preferences in USER.",
+    "Use SOUL.template.md with a new Origin Paragraph, the four Base Directives verbatim and the Core Truths markers. Include the MEMORY managed block and its four sections. Avoid generic AI filler and relationship labels.",
+    "Omit Avatar and other third-party fields from the identity draft. Never request or generate a portrait.",
     soulTemplate ? `\n--- SOUL.template.md ---\n${soulTemplate}` : "",
     humanRef ? `\n--- Human MBTI (${state.human_mbti}) ---\n${humanRef}` : "",
     personaRef ? `\n--- Persona MBTI (${state.persona_mbti}) ---\n${personaRef}` : "",

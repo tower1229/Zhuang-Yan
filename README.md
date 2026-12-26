@@ -24,7 +24,8 @@ It runs only when you **explicitly ask to initialize or rebuild persona**; casua
 ### As an OpenClaw >=2026.12.21 native plugin (recommended)
 
 ```bash
-npm pack
+npm ci
+npm run pack:plugin
 openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
 ```
 
@@ -34,7 +35,7 @@ openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
 clawhub install persona-skill
 ```
 
-No extra API keys and no extra environment variables. Requires Node.js `>=24.0.0` (OpenClaw `>=2026.12.21` for native plugin capabilities).
+No extra API keys and no extra environment variables. The plugin requires Node.js `>=24.0.0` and a version supported by your host. OpenClaw `2026.12.21` requires `>=24.16.0 <25 || >=26.1.0`.
 
 ## How to use
 
@@ -107,17 +108,21 @@ These four files are **replaced in full** when generated. `IDENTITY.md` only pat
 - `MEMORY.md`
 - `USER.md`
 
+### Rebuilds, avatars and recovery
+
+- Run `/persona init` to start the interview. Existing targets select rebuild mode automatically. You can also request `/persona init --rebuild`. Complete the ordered interview in the same session and workspace, then approve the write in OpenClaw. A newly discovered target requires renewed confirmation. A rebuild increments the revision and checks the new draft against the old one. Keep the four `Base Directives` in the SOUL template verbatim.
+- **Users supply the primary avatar through the existing Stella-Selfie workflow.** Zhuang-Yan never generates or updates images, checks avatar availability or requests avatar generation. New identity cards omit avatar placeholders. Initialization, rebuilds, relocations and recovery ignore avatar fields in drafts and preserve existing `Avatar`, `AvatarsDir` and other external lines.
+- For `projection_pending` or `projection_warning`, run `/persona doctor`. Resolve file locks, permissions or conflicts and run `/persona recover` to retry outstanding files at the same revision. See the [recovery guide](./docs/release-and-install.md#故障恢复与升级).
+- Use the plugin tools, Her or an authorized Gateway client for managed updates. Stop if tools or retained storage are unavailable. Only the standalone Skill in a confirmed unmanaged workspace may write files directly.
+
 ## v2.0 Native Plugin Architecture (OpenClaw >=2026.12.21)
 
-Zhuang-Yan v2.0 ships as a native OpenClaw `>=2026.12.21` plugin (`persona-plugin`) compatible with native Windows and Linux/WSL:
-
-- **Authoritative Storage (`openKeyedStoreV2`) & Unlocked Workspace Files**: Stores authoritative `PersonaContractV1`, `revision`, one-shot receipts, and projection recovery in `openKeyedStoreV2` (`persona-lifecycle-v2`) with CAS + `KeyedAsyncQueue`. `MEMORY.md` and `USER.md` are unlocked after initial seed; `IDENTITY.md` only patches managed fields so Stella-Selfie `Avatar:` edits are preserved.
-- **Zero-Polling Inter-Plugin Integration**:
-  - **Native `after_tool_call` 6-Domain Loop for Her v3.0+ × Zhuang-Yan v2.0+**: Zhuang-Yan listens on `api.on("after_tool_call", ..., { matcher: ["timeline_transition"] })` for `protocol: "after_tool_call_v2"` payloads across all 6 closed evolution domains (`relocation`, `career_change`, `durable_rhythm_change`, `appearance_style_shift`, `living_environment_change`, `durable_habit_change`), verifies `patch_digest`, atomically commits via single-CAS `applyDirectEffectAndSync`, and exports `persona/PERSONA_PROFILE.md` (only updating `IDENTITY.md` location fields on `relocation` without touching `Avatar:` or `MEMORY.md`).
-  - **Cold-Start Lifecycle Event (`persona_lifecycle_v2`)**: `persona_commit_initialization` and `persona_rebuild_managed_profile` emit `lifecycle_event` (`protocol: "persona_lifecycle_v2"`) in both `content[0].text` and `details`, enabling Her to seed the initial scene and guiding `stella-selfie` when `avatar_missing === true`.
-  - **Gateway WS RPCs (Operator / CLI / Control UI)**: Exposes `persona.contract.get`, `persona.effect.prepare`, and `persona.effect.commit`.
-- **Zero-LLM `/persona` Command, Legacy Adoption, Phased Interview & Quality Gate**: Registers `/persona` (`status` / `doctor` / `init [--rebuild] [--en]` / `adopt [--dry-run] [--sync]` (alias `import`) / `export [--sync]`), supports one-time zero-loss adoption of legacy v1.2.0 `persona/PERSONA_PROFILE.md` into v2 managed state, tracks Step 0-8 interview state via `registerSessionExtension` + `before_prompt_build`, enforces `before_tool_call` critical approval, and runs deterministic 5-file quality gates before writing.
-- **Managed Tools & Optional Plugin Config**: Registers 5 lifecycle tools (`persona_lifecycle_status`, `persona_lifecycle_doctor`, `persona_interview_advance`, `persona_commit_initialization`, `persona_rebuild_managed_profile`). Optional `openclaw.plugin.json` config fields (`additionalProperties: false`): `enablePromptInjection` (default `true`), `enableLlmQualityReview` (default `false`), `llmReviewTimeoutMs` (default `15000`, `1000`–`60000`), and `receiptTtlMs` (default `300000`, `5000`–`3600000`).
+- `persona-plugin` scopes state to the host-resolved agent and workspace. It commits the authoritative contract using compare-and-swap in `openKeyedStoreV2`, then tracks file synchronization individually. Later evolutions leave `MEMORY.md`, `USER.md` and `SOUL.md` alone.
+- `/persona` supports `status`, `doctor`, `recover`, `init [--rebuild] [--en]`, `adopt [--dry-run] [--sync]` (alias `import`) and `export [--sync]`. Preview legacy profiles with `/persona adopt --dry-run`, then run `/persona adopt` to manage them.
+- The five tools are `persona_lifecycle_status`, `persona_lifecycle_doctor`, `persona_interview_advance`, `persona_commit_initialization` and `persona_rebuild_managed_profile`. Gateway RPCs include `persona.contract.get`, `persona.effect.prepare` and `persona.effect.commit`.
+- A patch may replace the last entry in `common_zones` or `style_constraints` in one operation. Removing the last entry without a replacement is rejected. On replay, `revision` and `updated_at` identify the original event. Use `current_revision` and `current_updated_at` for the returned contract.
+- When optional model review is enabled, an explicit rejection blocks the draft even if the model gives no reason. An unavailable or malformed review produces a warning and `llm_reviewed: false`. The required local checks still apply.
+- Optional settings include `enablePromptInjection` (default true), `enableLlmQualityReview` (default false), `llmReviewTimeoutMs` (default 15000, range 1000–60000) and `receiptTtlMs` (default 300000, range 5000–3600000). See the [design guide](./docs/persona-skill-design.md).
 
 ## How it works with stella-timeline-plugin
 
@@ -129,7 +134,7 @@ Zhuang-Yan v2.0 ships as a native OpenClaw `>=2026.12.21` plugin (`persona-plugi
 When [stella-timeline-plugin](https://github.com/tower1229/Her) (v3.0+) and `persona-plugin` (v2.0+) are installed in the same OpenClaw host:
 
 1. On initialization or rebuild, `persona-plugin` emits `lifecycle_event` (`protocol: "persona_lifecycle_v2"`) and exports `persona/PERSONA_PROFILE.md` as the readable/fallback persona contract so `stella-timeline-plugin` can seed the initial active scene and preserve persona continuity.
-2. When `stella-timeline-plugin` commits a long-lived state transition (`timeline_transition`), `persona-plugin` automatically receives the `after_tool_call_v2` payload across all 6 closed evolution domains and atomically updates `PersonaContractV1` and `persona/PERSONA_PROFILE.md` (and `IDENTITY.md` location fields on `relocation`).
+2. When `stella-timeline-plugin` commits a long-lived state transition (`timeline_transition`), `persona-plugin` automatically receives the `after_tool_call_v2` payload across all 6 closed evolution domains and atomically updates `PersonaContractV1`, then syncs `persona/PERSONA_PROFILE.md` (and `IDENTITY.md` location fields on `relocation`).
 3. When handling phrases like “just now,” “last night,” or “lately,” `stella-timeline-plugin` can preserve the established persona on top of continuity—instead of slipping into a generic voice.
 
 Think of it as:

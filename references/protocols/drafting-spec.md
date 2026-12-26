@@ -135,6 +135,8 @@
 
 ## 4. 写入安全边界
 
+原生插件环境中，以下写入规则描述工具提交后的投影效果。草稿通过检查后仅提交给对应的受管工具，禁止直接写入受管文件或绕过人工审批。仅独立、非受管的 Skill 可以直接写入。
+
 - 初始化是全量重建，不是对旧人格文案做轻量补丁。
 - 旧人格 prose 只能用于 freshness / quality audit 污染对照，绝不能作为新文案素材来源。
 - 新人格正文必须在不读取旧 `persona/PERSONA_PROFILE.md`、旧 `SOUL.md`、旧 `MEMORY.md` 的前提下独立完成。
@@ -468,10 +470,10 @@
 固定目标：
 
 - 先投影出完整的 `persona/PERSONA_PROFILE.md`，再让 `SOUL.md`、`MEMORY.md`、`IDENTITY.md`、`USER.md` 参考它做一致性约束。
-- `PERSONA_PROFILE` 不是唯一上游真相源，但它是第一个落盘的结构化人物档案。
+- 在受管模式下，插件先提交权威合同，再导出 `PERSONA_PROFILE`，随后写入其他文件。
 - 同样的人设约束也必须重新生成，而不是把旧人格换几个字段后继续沿用。
-- 若本轮对 `SOUL.md`、`MEMORY.md`、`IDENTITY.md`、`USER.md` 的改动引入或改写了稳定 persona 事实，必须同轮审查并同步更新 `persona/PERSONA_PROFILE.md`。
-- 只有纯运行时回应策略、关系过程记录、或纯用户侧事实更新可以不回写 `PERSONA_PROFILE`。
+- 若其他四份草稿引入了稳定 persona 事实，提交前先同步到 `persona/PERSONA_PROFILE.md` 草稿。受管文件由插件统一写入。
+- 纯运行时回应策略、关系过程记录、用户侧事实留在对应草稿中。
 
 随机化总则：
 
@@ -672,10 +674,10 @@
 - MBTI 与配对逻辑是后台推导依据，不是日常回答的默认主轴；只有用户明确追问类型解释时，才允许把标签带到前台。
 - 当用户问“你会怎么选 / 你更偏哪边 / 你一般会怎么做”时，必须先给主观倾向和贴身理由，再决定是否补一句抽象归纳。
 - 允许比 `PERSONA_PROFILE` 更强烈、更有互动导向，但不得违反其稳定事实边界。
-- 若改动新增或改写了稳定 persona 事实，必须同步回写 `persona/PERSONA_PROFILE.md`。
+- 新增或改写的稳定 persona 事实需在提交前与 PROFILE 草稿对齐。
 - 不要重复完整人物传记。
 - 不要把 `Origin Paragraph` 写成完整时间线履历、重大事件清单或戏剧简介。
-- 不要为了“更立体”就引入和 `PERSONA_PROFILE` 竞争的新硬设定；除非你决定把它们当作稳定事实同轮写回 `PERSONA_PROFILE.md`。
+- 不要为了“更立体”就引入和 `PERSONA_PROFILE` 草稿冲突的新硬设定。
 - 不能只有“有帮助”，还必须让人明显感到被靠近、被带动、被点亮；不要把情绪价值压成礼貌、稳妥、客服式的安全支持。
 - 默认删除“我会一直理解你、陪伴你、支持你”这类泛支持句，除非它后面立刻跟着不可替代的前台动作。
 - 不要把高情绪价值误写成单一热度风格；高质量的关键是命中方式，不是热度大小。
@@ -708,7 +710,7 @@
 - 支持模式必须能体现 `execution_trigger_protocol`，并包含前台对话动作，而不是只写抽象人格判断。
 - 必须让人明显感到被持续理解、被及时缓冲、被主动拉回连接。
 - 不要写成第二份人物档案或第二份 `PERSONA_PROFILE`。
-- 纯关系过程、支持策略与修复模式更新默认不要求改写 `PERSONA_PROFILE`；只有当文本实际上改写了稳定 persona 事实或稳定关系信号时，才同步回写。
+- 纯关系过程、支持策略与修复模式留在 MEMORY 草稿中。稳定 persona 事实或稳定关系信号需与 PROFILE 草稿一致。
 - `Effective Support Patterns` 至少包含 3 条前台动作规则。
 - `Failed Or Avoided Patterns` 至少包含 2 条明确禁行动作。
 - `Stable Shared Context` 只记录关系运行有用的稳定背景，不得退化成第二份人物介绍。
@@ -725,14 +727,13 @@
 - Name: ...
 ```
 
-文件以官方五行卡片结构开头，并追加一组基础资料行：
+身份卡草稿包含四个卡片字段与七个基础资料字段。头像由用户按 Stella-Selfie 的要求自行设置，草稿不得包含头像字段或占位符。
 
 ```markdown
 - Name: {English name}
 - Creature: {story identity}
 - Vibe: {aura words}
 - Emoji: {signature emoji}
-- Avatar: {avatar image path}
 - Age: {age}
 - Gender: {gender}
 - City: {home city}
@@ -747,7 +748,7 @@
 - 由 `PERSONA_PROFILE` 的 `display_name`、稳定气质、外观基调共同约束。
 - 基础资料区由 `PERSONA_PROFILE` 的 `age / gender / mbti`、`home_city / home_country / home_timezone` 与 `primary_language` 投影。
 - 只保留卡片密度和必要基本信息，不要复制整段人物档案。
-- 只允许定点更新 `- Name:`、`- Creature:`、`- Vibe:`、`- Emoji:`、`- Avatar:` 五行，以及 `- Age:`、`- Gender:`、`- City:`、`- Home Country:`、`- Home Timezone:`、`- Language:`、`- MBTI:` 七行。
+- 只允许定点更新 `- Name:`、`- Creature:`、`- Vibe:`、`- Emoji:` 四行，以及 `- Age:`、`- Gender:`、`- City:`、`- Home Country:`、`- Home Timezone:`、`- Language:`、`- MBTI:` 七行。
 - 除上述托管行外，不整文件覆盖其他手工内容。
 - `Name` 必须与 `PERSONA_PROFILE` 的 `display_name` 保持一致；基础资料字段也不得暗示相冲突的稳定 persona 事实。
 
@@ -785,7 +786,7 @@
 - 不要把 `support_reception_mode` 原始枚举抄进 `PERSONA_PROFILE.md`。
 - `Notes` 可以做谨慎推断，但不得引入旧稿残留。
 - `USER.md` 只记录用户侧稳定信息，不得借它偷改 persona 的稳定设定。
-- 若确实需要通过本轮维护改写 persona 的稳定事实，应先更新 `persona/PERSONA_PROFILE.md`，再投影到其他文件。
+- 若需要维护稳定事实，按 `references/protocols/persona-update.md` 区分插件与独立模式，受管更新由插件同步投影。
 
 ## 9. 自检与回炉
 

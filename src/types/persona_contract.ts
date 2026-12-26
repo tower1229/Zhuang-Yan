@@ -1,3 +1,4 @@
+import type { SupportReceptionMode } from "../contracts/support_reception";
 import {
   PERSONA_CONTRACT_SCHEMA_VERSION,
   type ALLOWED_PATCH_TYPES,
@@ -7,11 +8,12 @@ import {
 export type PersonaPatchType = (typeof ALLOWED_PATCH_TYPES)[number];
 export type RhythmActivityKey = (typeof RHYTHM_ACTIVITY_KEYS)[number];
 
-export type ExpressivenessLevel = "low" | "medium" | "high";
-export type PacingLevel = "slow" | "medium" | "fast";
-export type ClosenessPreference = "reserved" | "respectful" | "proactive";
-export type EmotionalIntensityTolerance = "low" | "medium" | "high";
-export type FirstNeedWhenDistressed = "emotion_first" | "clarity_first" | "mixed";
+export type { SupportReceptionMode };
+export type ExpressivenessLevel = SupportReceptionMode["expressiveness"];
+export type PacingLevel = SupportReceptionMode["pacing"];
+export type ClosenessPreference = SupportReceptionMode["closeness_preference"];
+export type EmotionalIntensityTolerance = SupportReceptionMode["emotional_intensity_tolerance"];
+export type FirstNeedWhenDistressed = SupportReceptionMode["first_need_when_distressed"];
 
 export interface RhythmWindowRange {
   start: string;
@@ -145,17 +147,6 @@ export type PersonaPatchV1 =
       plausible_activities_add?: string[];
     };
 
-export interface AvatarPromptSeed {
-  display_name?: string;
-  age?: string;
-  gender?: string;
-  life_stage?: string;
-  aesthetic_bias?: string;
-  default_outing_style?: string;
-  base_environment?: string;
-  home_city?: string;
-}
-
 export interface PersonaLifecycleEventV2 {
   protocol: "persona_lifecycle_v2";
   action: "initialized" | "rebuilt";
@@ -167,8 +158,6 @@ export interface PersonaLifecycleEventV2 {
   home_timezone?: string;
   base_environment?: string;
   default_home_style?: string;
-  avatar_missing: boolean;
-  avatar_prompt_seed: AvatarPromptSeed;
 }
 
 export interface EvolutionRecord {
@@ -205,7 +194,32 @@ export interface DraftSnapshot {
   memory_text: string;
 }
 
+// Order is part of the v2 draft digest and recovery plan.
+export const WORKSPACE_TARGET_PATHS = [
+  "persona/PERSONA_PROFILE.md",
+  "SOUL.md",
+  "MEMORY.md",
+  "USER.md",
+  "IDENTITY.md",
+] as const;
+
+export type WorkspaceTarget = (typeof WORKSPACE_TARGET_PATHS)[number];
+export type PersonaWorkspaceDraftFiles = Record<WorkspaceTarget, string>;
+export type RelocationPatch = Extract<PersonaPatchV1, { type: "relocation" }>;
+
+export interface PendingInitialization {
+  mode: "init" | "rebuild";
+  interview: { session_key: string; id: string };
+  draft_digest: string;
+  remaining: WorkspaceTarget[];
+  previous_digests: Partial<Record<WorkspaceTarget, string>>;
+  identity_text: string;
+  user_text: string;
+}
+
 export interface ProjectionRecoveryState {
+  pending_profile?: boolean;
+  pending_location?: RelocationPatch;
   profile_synced_revision: number;
   identity_synced_revision: number;
   last_projection_error?: string;
@@ -226,6 +240,8 @@ export interface StoredPersonaRecordV2 {
   committed_events: Record<string, CommittedEventRecord>;
   pending_receipts: Record<string, PreparedReceiptRecord>;
   projection_recovery: ProjectionRecoveryState;
+  snapshot_key?: string;
+  pending_initialization?: PendingInitialization;
 }
 
 export interface PersonaCapabilities {
@@ -236,14 +252,6 @@ export interface PersonaCapabilities {
   transport: "gateway_rpc";
   transports: readonly ("after_tool_call" | "gateway_rpc")[];
   after_tool_call_protocol: "after_tool_call_v2";
-}
-
-export interface SupportReceptionMode {
-  expressiveness: ExpressivenessLevel;
-  pacing: PacingLevel;
-  closeness_preference: ClosenessPreference;
-  emotional_intensity_tolerance: EmotionalIntensityTolerance;
-  first_need_when_distressed: FirstNeedWhenDistressed;
 }
 
 export interface MbtiLookupResult {
@@ -261,6 +269,8 @@ export interface MbtiLookupResult {
 export type InterviewStep = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export interface InterviewSessionState {
+  interview_id: string;
+  workspace_key?: string;
   active: boolean;
   mode: "init" | "rebuild";
   step: InterviewStep;
@@ -284,14 +294,6 @@ export interface InterviewSessionState {
   };
   started_at: string;
   updated_at: string;
-}
-
-export interface PersonaWorkspaceDraftFiles {
-  "persona/PERSONA_PROFILE.md": string;
-  "SOUL.md": string;
-  "MEMORY.md": string;
-  "IDENTITY.md": string;
-  "USER.md": string;
 }
 
 export interface QualityGateResult {

@@ -126,11 +126,32 @@ test("package.json files whitelist contains only existing required runtime paths
   }
   for (const required of [
     "dist",
+    "docs",
     "openclaw.plugin.json",
     "SKILL.md",
     "scripts/mbti-lookup.js",
     "scripts/package.json",
   ]) {
     assert.ok(pkg.files.includes(required), `package.json files missing required entry: ${required}`);
+  }
+});
+
+test("bundled Skill routes managed updates through the plugin and leaves avatars to the user", () => {
+  const read = (file) => fs.readFileSync(path.join(repoRoot, file), "utf8");
+  const skill = read("SKILL.md");
+  const update = read("references/protocols/persona-update.md");
+  const drafting = read("references/protocols/drafting-spec.md");
+  const consumer = read("references/runtime-context/persona-profile-consumption-guide.md");
+  const soul = read("references/runtime-context/SOUL.template.md");
+  assert.match(skill, /persona_interview_advance/);
+  assert.match(skill, /禁止在工具失败时改用直接写入/);
+  assert.match(skill, /\/persona recover/);
+  assert.match(update, /persona\.effect\.prepare[\s\S]*persona\.effect\.commit/);
+  assert.match(update, /禁止直接写入 PROFILE 或 IDENTITY/);
+  assert.match(update, /独立 Skill（仅限明确未启用原生插件且工作区未受管）/);
+  assert.match(soul, /Never edit a managed profile/);
+  assert.match(consumer, /禁止直接回写受管文件/);
+  for (const text of [skill, update, drafting, soul, consumer, read("README.md"), read("README_ZH.md")]) {
+    assert.doesNotMatch(text, /avatar_missing|avatar_prompt_seed|^- Avatar:/im);
   }
 });

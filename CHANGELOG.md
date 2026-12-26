@@ -5,12 +5,16 @@ All notable repository-level changes to this project are documented in this file
 ## [2.0.0] - 2026-12-26
 
 - **OpenClaw >=2026.12.21 原生插件彻底重构（Node >=24，原生兼容 Windows / Linux / WSL）**：使用 `definePluginEntry`（`openclaw/plugin-sdk/core`）构建 `persona-plugin` v2.0，零第三方运行时依赖，移除全部 v1.x 磁盘邮箱、250ms 轮询、POSIX 权限假设与历史同步/发布脚本。
-- **权威状态库与 64KB 安全布局**：迁移至 `api.runtime.state.openKeyedStoreV2`（`persona-lifecycle-v2`、`retention: 'retained'`）+ CAS + `PersonaLifecycleService` 单一每工作区 `KeyedAsyncQueue`；将大文本 `DraftSnapshot` 拆入独立 `snapshot:` 键，对 `committed_events` / `pending_receipts` 做有界裁剪；Windows 原子写文件内置 NTFS `renameSync` 短退避重试。
-- **开放式工作区文件策略**：彻底移除五文件全量 SHA-256 锁死。`MEMORY.md` / `USER.md` 初始化写 seed 后完全解绑，`SOUL.md` 不因微调阻断演化，`IDENTITY.md` 仅定点更新受管字段并保留 Stella-Selfie `Avatar:` / `AvatarsDir:`（重建时不携带旧 `Creature` / `Vibe` / `Emoji`）。
+- 预提交、回执提交和工具钩子统一检查补丁结果，防止清空必填列表。可选审校明确拒绝时阻止提交，无法判读时给出降级警告。
+- 重试保留原事件版本，新增 `current_revision`、`current_updated_at` 指明当前档案版本，无需迁移既有存储。文件占用重试改为异步等待。
+- 旧回执提交前重验字段，拒绝可能插入额外 Markdown 行的值。代码块内的作息配置与普通列表使用相同校验，导出时保留含方括号的单项列表原文。替换文件与清理临时稿同时失败时，报告残留文件名。
+- 通过 `openKeyedStoreV2` 保存分版本快照、权威合同和逐文件写入进度。存储不可用时停止写入。新增 `/persona recover` 补全中断的同步。演化事件移出最近 200 项前先持久化归档，旧版本删掉的事件 ID 无法恢复。
+- Agent 工作区优先由宿主解析。受管 Skill 只通过插件或授权的 Gateway 流程写入。采访按顺序推进并绑定工作区，提交时核对 PROFILE、IDENTITY、USER 与采访事实。重建保留 SOUL 固定指令，检查自定义正文是否重复。
+- **开放式工作区文件策略**：彻底移除五文件全量 SHA-256 锁死。`MEMORY.md` / `USER.md` 初始化写 seed 后完全解绑，`SOUL.md` 不因微调阻断演化，`IDENTITY.md` 仅定点更新受管字段并保留用户的 `Avatar:` / `AvatarsDir:`（重建时不携带旧 `Creature` / `Vibe` / `Emoji`）。
 - **同宿主双插件自动演化与 Gateway WS RPC**：注册 OpenClaw 原生 `after_tool_call`（`matcher: ["timeline_transition"]`、`protocol: "after_tool_call_v2"`）以单次 CAS 自动承接 Her v3.0 演化并同步导出 `persona/PERSONA_PROFILE.md`（仅 `relocation` 定点更新 `IDENTITY.md` 地理字段，绝不触碰 `Avatar:` 与 `MEMORY.md`）；保留 `persona.contract.get`、`persona.effect.prepare`（已提交事件直接返回 `already_committed`，零孤立 receipt）、`persona.effect.commit` 供外部 CLI / Control UI / 运维调用。
-- **零 LLM 命令、阶段化采访与硬质量门禁**：注册 `/persona`（`status` / `doctor` / `init [--rebuild] [--en]` / `adopt [--dry-run] [--sync]`（别名 `import`）/ `export [--sync]`）；通过 `registerSessionExtension` + `warmupCache()` + `before_prompt_build` 实现 Step 0–8 分步注入与演化增量轻量注入；保留 `before_tool_call` critical 审批并在写入工具内执行确定性五文件质量门禁与可选 `useUtilityModel: true, reasoning: "off"` 快速审校。
-- **同宿主双插件 6 域封闭演化与冷启动契约（C-1 Frozen Contract）**：扩展封闭演化 Patch 至全部 6 域（新增 `appearance_style_shift`、`living_environment_change`、`durable_habit_change`，并扩展 `RHYTHM_ACTIVITY_KEYS` 支持 `exercise`/`errands`），严格 `additionalProperties: false` 与字节级一致规范化/哈希；`PERSONA_PROFILE.md` 稳定往返导出全部 `rich` 字段与 `closeness_preference`；`persona_commit_initialization` / `persona_rebuild_managed_profile` 发射 `persona_lifecycle_v2` 冷启动事件（含 `avatar_missing` 与 `avatar_prompt_seed`）；新增 `/persona adopt [--dry-run] [--sync]`（别名 `/persona import`）实现旧版 `1.2.0` 人设一次性无损受管化。
-- **重建验证与文档体系**：新建 6 组聚焦 v2.0 的单元测试与真实 OpenClaw `2026.12.21` 隔离集成测试（含 `npm pack` → `openclaw plugins install --accept-capabilities` → `after_tool_call_v2` → Gateway WS RPC → 进程重启持久化）。
+- `/persona` 支持 `status`、`doctor`、`recover`、`init [--rebuild] [--en]`、`adopt [--dry-run] [--sync]`（别名 `import`）和 `export [--sync]`。使用 `registerSessionExtension`、`warmupCache()` 与 `before_prompt_build` 分步注入采访指令和演化增量，保留 `before_tool_call` critical 审批、五文件质量门禁与可选模型审校。
+- **同宿主双插件 6 域封闭演化与冷启动契约（C-1 Frozen Contract）**：扩展封闭演化 Patch 至全部 6 域（新增 `appearance_style_shift`、`living_environment_change`、`durable_habit_change`，并扩展 `RHYTHM_ACTIVITY_KEYS` 支持 `exercise`/`errands`），严格 `additionalProperties: false` 与字节级一致规范化/哈希；`PERSONA_PROFILE.md` 稳定往返导出全部 `rich` 字段与 `closeness_preference`；`persona_commit_initialization` / `persona_rebuild_managed_profile` 发射 `persona_lifecycle_v2` 冷启动事件（移除 `avatar_missing` 与 `avatar_prompt_seed`，主头像由用户按 Stella-Selfie 现有流程设置）；新增 `/persona adopt [--dry-run] [--sync]`（别名 `/persona import`）实现旧版 `1.2.0` 人设一次性无损受管化。
+- **重建验证与文档体系**：补充 v2.0 的单元测试与真实 OpenClaw `2026.12.21` 隔离集成测试（含 `npm pack` → `openclaw plugins install --accept-capabilities` → `after_tool_call_v2` → Gateway WS RPC → 进程重启持久化）。
 
 ## [1.2.3] - 2026-10-19
 

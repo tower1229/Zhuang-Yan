@@ -1,24 +1,17 @@
 import path from "node:path";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/core";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { validateWorldRhythmConstraints } from "../contracts/patch_validator";
+import { parseClosenessPreference } from "../contracts/support_reception";
 import { PERSONA_LIFECYCLE_EVENT_PROTOCOL } from "../plugin_metadata";
+import { validateProfile } from "../quality/profile_validation";
 import {
-  buildPersonaContractFromProfile,
-  parseClosenessPreference,
-  parsePersonaProfileMarkdown,
-  parseWorldRhythmConstraintsText,
-  renderPersonaProfileMarkdown,
-  REQUIRED_PROFILE_SECTIONS,
-} from "../profile/profile_markdown";
-import {
-  atomicWriteTextFile,
-  isWorkspaceAvatarMissing,
+  draftDigest,
+  listExistingWorkspaceTargets,
+  planInitialization,
   readTextFileIfExists,
   resolveWorkspaceFilePath,
-  syncEvolutionWorkspaceFiles,
-  writeInitializationWorkspaceFiles,
 } from "../profile/workspace_files";
+import { projectWorkspace } from "./workspace_projection";
 import { LlmCompleteRuntimeLike, runPersonaQualityGate } from "../quality/quality_gate";
 import type {
   CommitEffectResult,
@@ -26,7 +19,8 @@ import type {
   PrepareEffectResult,
 } from "../storage/persona_state_store";
 import type {
-  AvatarPromptSeed,
+  InterviewSessionState,
+  PendingInitialization,
   PersonaContractV1,
   PersonaLifecycleEventV2,
   PersonaWorkspaceDraftFiles,
@@ -39,25 +33,8 @@ function buildPersonaLifecycleEvent(params: {
   workspaceDir: string;
   agentId: string;
   contract: PersonaContractV1;
-  avatarMissing: boolean;
 }): PersonaLifecycleEventV2 {
   const { contract } = params;
-  const aestheticBias = contract.soul.aesthetic_bias ?? contract.rich?.aesthetic_bias;
-  const avatarPromptSeed: AvatarPromptSeed = {
-    ...(contract.rich?.display_name ? { display_name: contract.rich.display_name } : {}),
-    ...(contract.rich?.age ? { age: contract.rich.age } : {}),
-    ...(contract.rich?.gender ? { gender: contract.rich.gender } : {}),
-    ...(contract.rich?.life_stage ? { life_stage: contract.rich.life_stage } : {}),
-    ...(aestheticBias ? { aesthetic_bias: aestheticBias } : {}),
-    ...(contract.appearance.default_outing_style
-      ? { default_outing_style: contract.appearance.default_outing_style }
-      : {}),
-    ...(contract.identity.base_environment
-      ? { base_environment: contract.identity.base_environment }
-      : {}),
-    ...(contract.identity.home_city ? { home_city: contract.identity.home_city } : {}),
-  };
-
   return {
     protocol: PERSONA_LIFECYCLE_EVENT_PROTOCOL,
     action: params.action,
@@ -73,8 +50,6 @@ function buildPersonaLifecycleEvent(params: {
     ...(contract.appearance.default_home_style
       ? { default_home_style: contract.appearance.default_home_style }
       : {}),
-    avatar_missing: params.avatarMissing,
-    avatar_prompt_seed: avatarPromptSeed,
   };
 }
 
@@ -84,6 +59,8 @@ export type SyncedCommitResponse =
       idempotent: boolean;
       revision: number;
       updated_at: string;
+      current_revision: number;
+      current_updated_at: string;
       contract: PersonaContractV1;
       synced_files: string[];
       projection_warning?: string;
@@ -114,7 +91,7 @@ export class PersonaLifecycleService {
     this.logger = deps.logger;
   }
 
-  private queueKey(workspaceDir: string, agentId: string): string {
+  scopeKey(workspaceDir: string, agentId: string): string {
     return this.stateStore.scopeKey(workspaceDir, agentId);
   }
 
@@ -138,68 +115,26 @@ export class PersonaLifecycleService {
 
   private async syncCommittedMutation(
     workspaceDir: string,
-    agentId: string,
     result: CommitEffectResult,
     sourceLabel: string,
   ): Promise<SyncedCommitResponse> {
     if (result.status !== "committed") {
       return result;
     }
-    if (result.idempotent) {
-      return {
-        status: "committed",
-        idempotent: true,
-        revision: result.revision,
-        updated_at: result.updated_at,
-        contract: result.contract,
-        synced_files: [],
-      };
+    const projection = await projectWorkspace(this.stateStore, workspaceDir, result.record);
+    if (projection.projection_warning) {
+      this.logger?.warn?.(`${sourceLabel} projection sync failed: ${projection.projection_warning}`);
     }
-
-    let syncedFiles: string[] = [];
-    try {
-      syncedFiles = syncEvolutionWorkspaceFiles({
-        workspaceDir,
-        contract: result.contract,
-        patch: result.patch,
-        revision: result.revision,
-        updatedAt: result.updated_at,
-      });
-      await this.stateStore.recordProjectionRecovery({
-        workspaceDir,
-        agentId,
-        profileSyncedRevision: result.revision,
-        identitySyncedRevision: syncedFiles.includes("IDENTITY.md")
-          ? result.revision
-          : result.record.projection_recovery.identity_synced_revision,
-        lastError: undefined,
-      });
-      return {
-        status: "committed",
-        idempotent: false,
-        revision: result.revision,
-        updated_at: result.updated_at,
-        contract: result.contract,
-        synced_files: syncedFiles,
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger?.warn?.(`${sourceLabel} projection sync failed: ${message}`);
-      await this.stateStore.recordProjectionRecovery({
-        workspaceDir,
-        agentId,
-        lastError: message,
-      });
-      return {
-        status: "committed",
-        idempotent: false,
-        revision: result.revision,
-        updated_at: result.updated_at,
-        contract: result.contract,
-        synced_files: syncedFiles,
-        projection_warning: message,
-      };
-    }
+    return {
+      status: "committed",
+      idempotent: result.idempotent,
+      revision: result.revision,
+      updated_at: result.updated_at,
+      current_revision: result.current_revision,
+      current_updated_at: result.current_updated_at,
+      contract: result.contract,
+      ...projection,
+    };
   }
 
   async commitReceiptAndSync(params: {
@@ -210,11 +145,10 @@ export class PersonaLifecycleService {
     patchDigest: string;
   }): Promise<SyncedCommitResponse> {
     const agentId = params.agentId || "main";
-    return this.workspaceQueue.enqueue(this.queueKey(params.workspaceDir, agentId), async () => {
+    return this.workspaceQueue.enqueue(this.scopeKey(params.workspaceDir, agentId), async () => {
       const result = await this.stateStore.commitEffect(params);
       return this.syncCommittedMutation(
         params.workspaceDir,
-        agentId,
         result,
         "persona.effect.commit",
       );
@@ -229,11 +163,10 @@ export class PersonaLifecycleService {
     patchDigest: string;
   }): Promise<SyncedCommitResponse> {
     const agentId = params.agentId || "main";
-    return this.workspaceQueue.enqueue(this.queueKey(params.workspaceDir, agentId), async () => {
+    return this.workspaceQueue.enqueue(this.scopeKey(params.workspaceDir, agentId), async () => {
       const result = await this.stateStore.applyDirectEffect(params);
       return this.syncCommittedMutation(
         params.workspaceDir,
-        agentId,
         result,
         "persona.after_tool_call",
       );
@@ -243,17 +176,44 @@ export class PersonaLifecycleService {
   async commitOrRebuildProfile(params: {
     workspaceDir: string;
     agentId: string;
+    sessionKey: string;
     isRebuild: boolean;
     files: PersonaWorkspaceDraftFiles;
+    interview: InterviewSessionState;
     llmRuntime?: LlmCompleteRuntimeLike;
     enableLlmQualityReview: boolean;
     llmReviewTimeoutMs: number;
   }): Promise<Record<string, unknown>> {
     const { workspaceDir, agentId, isRebuild, files } = params;
 
-    return this.workspaceQueue.enqueue(this.queueKey(workspaceDir, agentId), async () => {
-      let previousSnapshot = isRebuild
-        ? await this.stateStore.getDraftSnapshot(workspaceDir, agentId)
+    return this.workspaceQueue.enqueue(this.scopeKey(workspaceDir, agentId), async () => {
+      const current = await this.getRecord(workspaceDir, agentId);
+      const mode = isRebuild ? "rebuild" : "init";
+      if (current?.pending_initialization) {
+        const plan = current.pending_initialization;
+        if (plan.interview.id !== params.interview.interview_id ||
+            plan.mode !== mode || plan.draft_digest !== draftDigest(files)) {
+          return { ok: false, code: "projection_pending", reason: "Retry the approved draft or run /persona recover." };
+        }
+        return this.finishInitialization(workspaceDir, current);
+      }
+      if (current?.managed && !isRebuild) return { ok: false, code: "already_managed" };
+
+      const checkTargets = () => {
+        const newTargets = listExistingWorkspaceTargets(workspaceDir)
+          .filter((name) => !params.interview.existing_targets.includes(name));
+        if (newTargets.length) {
+          return {
+            ok: false, code: "overwrite_confirmation_required", new_targets: newTargets,
+            reason: "Restart the interview and confirm the updated overwrite scope.",
+          };
+        }
+      };
+      const unconfirmed = checkTargets();
+      if (unconfirmed) return unconfirmed;
+
+      let previousSnapshot = isRebuild && current
+        ? await this.stateStore.snapshotForRecord(current)
         : undefined;
 
       if (isRebuild && !previousSnapshot) {
@@ -276,6 +236,7 @@ export class PersonaLifecycleService {
       const gate = await runPersonaQualityGate({
         files,
         previousSnapshot,
+        interview: params.interview,
         isRebuild,
         llmRuntime: params.llmRuntime,
         enableLlmQualityReview: params.enableLlmQualityReview,
@@ -293,66 +254,74 @@ export class PersonaLifecycleService {
         };
       }
 
-      const draftSnapshot = {
-        profile_text: files["persona/PERSONA_PROFILE.md"],
-        soul_text: files["SOUL.md"],
-        memory_text: files["MEMORY.md"],
+      // The optional model review may have yielded while new files appeared.
+      const changed = checkTargets();
+      if (changed) return changed;
+
+      const write = {
+        workspaceDir,
+        agentId,
+        contract: gate.contract,
+        projection: planInitialization(workspaceDir, files, mode, {
+          session_key: params.sessionKey,
+          id: params.interview.interview_id,
+        }),
+        draftSnapshot: {
+          profile_text: files["persona/PERSONA_PROFILE.md"],
+          soul_text: files["SOUL.md"],
+          memory_text: files["MEMORY.md"],
+        },
       };
-
-      const writeRes = isRebuild
-        ? await this.stateStore.rebuildManagedRecord({
-            workspaceDir,
-            agentId,
-            contract: gate.contract,
-            draftSnapshot,
-          })
-        : await this.stateStore.commitInitialization({
-            workspaceDir,
-            agentId,
-            contract: gate.contract,
-            draftSnapshot,
-          });
-
-      if (!writeRes.ok) {
-        return writeRes;
-      }
-
-      const writtenFiles = writeInitializationWorkspaceFiles({
-        workspaceDir,
-        files,
-        contract: writeRes.record.contract,
-        revision: writeRes.revision,
-        updatedAt: writeRes.updated_at,
-      });
-
-      await this.stateStore.recordProjectionRecovery({
-        workspaceDir,
-        agentId,
-        profileSyncedRevision: writeRes.revision,
-        identitySyncedRevision: writeRes.revision,
-        lastError: undefined,
-      });
-
-      const avatarMissing = isWorkspaceAvatarMissing(workspaceDir);
-      const lifecycleEvent = buildPersonaLifecycleEvent({
-        action: isRebuild ? "rebuilt" : "initialized",
-        revision: writeRes.revision,
-        workspaceDir,
-        agentId,
-        contract: writeRes.record.contract,
-        avatarMissing,
-      });
-
+      const result = isRebuild
+        ? await this.stateStore.rebuildManagedRecord(write)
+        : await this.stateStore.commitInitialization(write);
+      if (!result.ok) return result;
       return {
-        ok: true,
-        mode: isRebuild ? "rebuild" : "initialization",
-        revision: writeRes.revision,
-        updated_at: writeRes.updated_at,
-        written_files: writtenFiles,
+        ...await this.finishInitialization(workspaceDir, result.record),
         warnings: gate.warnings,
         llm_reviewed: gate.llm_reviewed,
-        lifecycle_event: lifecycleEvent,
       };
+    });
+  }
+
+  private async finishInitialization(workspaceDir: string, record: StoredPersonaRecordV2) {
+    const projection = await projectWorkspace(this.stateStore, workspaceDir, record);
+    if (projection.projection_warning) {
+      return { ok: false, code: "projection_pending", revision: record.revision, ...projection };
+    }
+    const isRebuild = record.pending_initialization?.mode === "rebuild";
+    return {
+      ok: true,
+      mode: isRebuild ? "rebuild" : "initialization",
+      revision: record.revision,
+      updated_at: record.updated_at,
+      written_files: projection.synced_files,
+      lifecycle_event: buildPersonaLifecycleEvent({
+        action: isRebuild ? "rebuilt" : "initialized",
+        revision: record.revision,
+        workspaceDir,
+        agentId: record.agent_id,
+        contract: record.contract,
+      }),
+    };
+  }
+
+  async recover(workspaceDir: string, agentId: string): Promise<{
+    response: Record<string, unknown>;
+    completedInterview?: PendingInitialization["interview"];
+  }> {
+    return this.workspaceQueue.enqueue(this.scopeKey(workspaceDir, agentId), async () => {
+      const record = await this.getRecord(workspaceDir, agentId);
+      if (!record?.managed) return { response: { ok: false, reason: "managed_profile_required" } };
+      if (record.pending_initialization) {
+        const response = await this.finishInitialization(workspaceDir, record);
+        return {
+          response,
+          completedInterview: response.ok ? record.pending_initialization.interview : undefined,
+        };
+      }
+      const projection = await projectWorkspace(this.stateStore, workspaceDir, record);
+      return { response: { ok: !projection.projection_warning, revision: record.revision, ...projection } };
     });
   }
 
@@ -370,7 +339,7 @@ export class PersonaLifecycleService {
     const { workspaceDir } = params;
     const agentId = params.agentId || "main";
 
-    return this.workspaceQueue.enqueue(this.queueKey(workspaceDir, agentId), async () => {
+    return this.workspaceQueue.enqueue(this.scopeKey(workspaceDir, agentId), async () => {
       const existing = await this.stateStore.getRecord(workspaceDir, agentId);
       if (existing?.managed) {
         return {
@@ -392,29 +361,7 @@ export class PersonaLifecycleService {
         };
       }
 
-      const parsed = parsePersonaProfileMarkdown(rawProfile);
-      const errors: string[] = [];
-      for (const section of REQUIRED_PROFILE_SECTIONS) {
-        if (!parsed.sections[section]) {
-          errors.push(`Missing required section: ${section}`);
-        }
-      }
-      if (parsed.has_legacy_constraint_headings) {
-        errors.push(
-          'Constraint Rules must use "- must:" / "- should:" / "- avoid:" instead of "### must" subheadings',
-        );
-      }
-      if (parsed.raw_world_rhythm_constraints) {
-        const parsedRhythm = parseWorldRhythmConstraintsText(parsed.raw_world_rhythm_constraints);
-        if (!parsedRhythm) {
-          errors.push("Invalid world_rhythm_constraints block");
-        } else {
-          const check = validateWorldRhythmConstraints(parsedRhythm);
-          if (!check.ok) errors.push(`Invalid world_rhythm_constraints: ${check.reason}`);
-        }
-      }
-
-      const contract = buildPersonaContractFromProfile(parsed);
+      const { contract, errors, parseWarnings } = validateProfile(rawProfile, "legacy");
       if (!contract.soul.closeness_preference) {
         const userText = readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, "USER.md"));
         const match = userText?.match(/-\s*closeness_preference:\s*([a-z_]+)/i);
@@ -424,22 +371,14 @@ export class PersonaLifecycleService {
         }
       }
 
-      if (!contract.identity.home_city) errors.push("Meta missing home_city");
-      if (!contract.identity.home_timezone) errors.push("Meta missing home_timezone");
-      if (!contract.identity.base_environment) errors.push("Identity missing base_environment");
-      if (!contract.rich?.display_name) errors.push("Identity missing display_name");
-
       if (errors.length > 0) {
         return {
           ok: false,
           code: "invalid_legacy_profile",
           errors,
-          parse_warnings: parsed.parse_warnings,
+          parse_warnings: parseWarnings,
         };
       }
-
-      const avatarMissing = isWorkspaceAvatarMissing(workspaceDir);
-
       if (params.dryRun) {
         return {
           ok: true,
@@ -447,8 +386,7 @@ export class PersonaLifecycleService {
           action: "adopt_preview",
           workspace_dir: path.resolve(workspaceDir),
           agent_id: agentId,
-          avatar_missing: avatarMissing,
-          parse_warnings: parsed.parse_warnings,
+          parse_warnings: parseWarnings,
           contract,
         };
       }
@@ -461,6 +399,7 @@ export class PersonaLifecycleService {
         workspaceDir,
         agentId,
         contract,
+        syncProfileMarkdown: params.syncProfileMarkdown,
         draftSnapshot: {
           profile_text: rawProfile,
           soul_text: diskSoul,
@@ -472,11 +411,10 @@ export class PersonaLifecycleService {
       }
 
       if (params.syncProfileMarkdown) {
-        const rendered = renderPersonaProfileMarkdown(writeRes.record.contract, {
-          revision: writeRes.revision,
-          updated_at: writeRes.updated_at,
-        });
-        atomicWriteTextFile(profilePath, rendered);
+        const projection = await projectWorkspace(this.stateStore, workspaceDir, writeRes.record);
+        if (projection.projection_warning) {
+          return { ok: false, code: "projection_pending", revision: writeRes.revision, ...projection };
+        }
       }
 
       return {
@@ -489,8 +427,7 @@ export class PersonaLifecycleService {
         agent_id: agentId,
         synced_profile_markdown: Boolean(params.syncProfileMarkdown),
         untouched_files: ["SOUL.md", "MEMORY.md", "USER.md", "IDENTITY.md"],
-        avatar_missing: avatarMissing,
-        parse_warnings: parsed.parse_warnings,
+        parse_warnings: parseWarnings,
         contract: writeRes.record.contract,
       };
     });
@@ -500,23 +437,14 @@ export class PersonaLifecycleService {
     workspaceDir: string,
     agentId = "main",
   ): Promise<{ ok: true; revision: number; updated_at: string; contract: PersonaContractV1 } | { ok: false; reason: string }> {
-    return this.workspaceQueue.enqueue(this.queueKey(workspaceDir, agentId), async () => {
+    return this.workspaceQueue.enqueue(this.scopeKey(workspaceDir, agentId), async () => {
       const record = await this.stateStore.getRecord(workspaceDir, agentId);
       if (!record?.managed) {
         return { ok: false, reason: "managed_profile_required" };
       }
-      const profilePath = resolveWorkspaceFilePath(workspaceDir, "persona/PERSONA_PROFILE.md");
-      const rendered = renderPersonaProfileMarkdown(record.contract, {
-        revision: record.revision,
-        updated_at: record.updated_at,
-      });
-      atomicWriteTextFile(profilePath, rendered);
-      await this.stateStore.recordProjectionRecovery({
-        workspaceDir,
-        agentId,
-        profileSyncedRevision: record.revision,
-        lastError: undefined,
-      });
+      if (record.pending_initialization) return { ok: false, reason: "projection_pending" };
+      const projection = await projectWorkspace(this.stateStore, workspaceDir, record, true);
+      if (projection.projection_warning) return { ok: false, reason: projection.projection_warning };
       return {
         ok: true,
         revision: record.revision,

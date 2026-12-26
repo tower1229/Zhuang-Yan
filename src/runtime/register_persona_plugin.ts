@@ -3,16 +3,16 @@ import { registerPersonaCommand } from "../commands/persona_command";
 import {
   buildEvolutionDeltaPromptNote,
   detectExplicitInitIntent,
+  resolveInterviewStart,
   InterviewStateManager,
 } from "../interview/interview_state";
+import { isPlainRecord } from "../lib/guards";
 import {
   PERSONA_INTERVIEW_NAMESPACE,
   PERSONA_LIFECYCLE_NAMESPACE,
   PERSONA_SESSION_EXTENSION_NAMESPACE,
   resolvePersonaPluginConfig,
 } from "../plugin_metadata";
-import { listExistingWorkspaceTargets } from "../profile/workspace_files";
-import type { LlmCompleteRuntimeLike } from "../quality/quality_gate";
 import {
   PersonaRpcHandlers,
   registerPersonaGatewayMethods,
@@ -21,12 +21,10 @@ import {
   KeyedStoreV2Like,
   openRetainedKeyedStore,
 } from "../storage/keyed_store_adapter";
+import type { LifecycleStore, LifecycleValue } from "../storage/lifecycle_records";
 import { PersonaStateStore } from "../storage/persona_state_store";
 import { createPersonaTools } from "../tools/persona_tools";
-import type {
-  InterviewSessionState,
-  StoredPersonaRecordV2,
-} from "../types/persona_contract";
+import type { InterviewSessionState } from "../types/persona_contract";
 import {
   handleTimelineAfterToolCall,
   TIMELINE_TRANSITION_TOOL_NAME,
@@ -53,19 +51,16 @@ function extractLastUserText(event: {
   const messages = event.messages;
   if (!Array.isArray(messages)) return "";
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i] as { role?: unknown; content?: unknown; text?: unknown } | null;
-    if (!msg || msg.role !== "user") continue;
+    const msg = messages[i];
+    if (!isPlainRecord(msg) || msg.role !== "user") continue;
     if (typeof msg.content === "string" && msg.content.trim()) return msg.content.trim();
     if (typeof msg.text === "string" && msg.text.trim()) return msg.text.trim();
     if (Array.isArray(msg.content)) {
       const joined = msg.content
-        .map((part) =>
-          typeof part === "string"
-            ? part
-            : part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
-              ? (part as { text: string }).text
-              : "",
-        )
+        .map((part) => {
+          if (typeof part === "string") return part;
+          return isPlainRecord(part) && typeof part.text === "string" ? part.text : "";
+        })
         .filter(Boolean)
         .join("\n")
         .trim();
@@ -85,7 +80,7 @@ export interface RegisteredPersonaRuntime {
 export function registerPersonaV2Plugin(
   api: OpenClawPluginApi,
   overrides?: {
-    lifecycleStore?: KeyedStoreV2Like<StoredPersonaRecordV2>;
+    lifecycleStore?: LifecycleStore;
     interviewStore?: KeyedStoreV2Like<InterviewSessionState>;
     pluginRootDir?: string;
   },
@@ -93,12 +88,12 @@ export function registerPersonaV2Plugin(
   const runtimeCfg = resolvePersonaPluginConfig(api.pluginConfig);
   const lifecycleKeyedStore =
     overrides?.lifecycleStore ??
-    openRetainedKeyedStore<StoredPersonaRecordV2>(api, PERSONA_LIFECYCLE_NAMESPACE);
+    openRetainedKeyedStore<LifecycleValue>(api, PERSONA_LIFECYCLE_NAMESPACE);
   const interviewKeyedStore =
     overrides?.interviewStore ??
     openRetainedKeyedStore<InterviewSessionState>(api, PERSONA_INTERVIEW_NAMESPACE);
 
-  const stateStore = new PersonaStateStore(lifecycleKeyedStore);
+  const stateStore = new PersonaStateStore(lifecycleKeyedStore, { logger: api.logger });
   const lifecycleService = new PersonaLifecycleService({
     stateStore,
     logger: api.logger,
@@ -107,7 +102,7 @@ export function registerPersonaV2Plugin(
     interviewKeyedStore,
     overrides?.pluginRootDir,
   );
-  const llmRuntime = api.runtime?.llm as unknown as LlmCompleteRuntimeLike | undefined;
+  const llmRuntime = api.runtime?.llm;
 
   // 1. Register Gateway WS RPC methods (for operator / CLI / Control UI)
   const rpcHandlers = registerPersonaGatewayMethods({
@@ -130,13 +125,16 @@ export function registerPersonaV2Plugin(
       description:
         "Phased persona initialization/rebuild interview state owned by persona-plugin v2.",
       project(ctx) {
-        const sessionKey = (ctx as { sessionKey?: string } | undefined)?.sessionKey;
+        const sessionKey = ctx?.sessionKey;
         if (!sessionKey) return undefined;
-        return interviewManager.getCachedProjection(sessionKey) as unknown as ReturnType<
-          NonNullable<
-            Parameters<OpenClawPluginApi["session"]["state"]["registerSessionExtension"]>[0]["project"]
-          >
-        >;
+        const agentId = resolveAgentId({ sessionKey });
+        let workspaceKey: string;
+        try {
+          workspaceKey = stateStore.scopeKey(resolveWorkspaceDir(api, { agentId }), agentId);
+        } catch {
+          return undefined;
+        }
+        return interviewManager.getCachedProjection(sessionKey, workspaceKey);
       },
       async cleanup({ sessionKey }) {
         if (sessionKey) {
@@ -193,7 +191,7 @@ export function registerPersonaV2Plugin(
         const sessionKey = ctx?.sessionKey || `agent:${agentId}:main`;
 
         const interview = await interviewManager.getState(sessionKey);
-        if (interview?.active) {
+        if (interview?.active && interview.workspace_key === stateStore.scopeKey(workspaceDir, agentId)) {
           return {
             prependSystemContext: interviewManager.buildActiveInterviewInjection(
               interview,
@@ -205,11 +203,11 @@ export function registerPersonaV2Plugin(
         const userText = extractLastUserText(event);
         const explicitIntent = detectExplicitInitIntent(userText);
         if (explicitIntent) {
-          const existing = listExistingWorkspaceTargets(workspaceDir);
+          const { existingTargets: existing, mode } = resolveInterviewStart(workspaceDir, explicitIntent.mode);
           return {
             prependSystemContext: [
-              `[PERSONA_INIT_TRIGGER mode=${explicitIntent.mode} language=${explicitIntent.language}]`,
-              `The user explicitly requested persona ${explicitIntent.mode}. Call persona_interview_advance({ action: "start", mode: "${explicitIntent.mode}", language: "${explicitIntent.language}" }) first before asking interview questions.`,
+              `[PERSONA_INIT_TRIGGER mode=${mode} language=${explicitIntent.language}]`,
+              `The user explicitly requested persona ${explicitIntent.mode}. Call persona_interview_advance({ action: "start", mode: "${mode}", language: "${explicitIntent.language}" }) first before asking interview questions.`,
               existing.length > 0
                 ? `Existing workspace targets detected (${existing.join(", ")}); overwrite confirmation is required at Step 0.`
                 : "No existing workspace targets; interview starts at Step 1.",

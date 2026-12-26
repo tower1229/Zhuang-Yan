@@ -52,6 +52,7 @@
   "files": [
     "dist",
     "assets",
+    "docs",
     "references",
     "scripts/mbti-lookup.js",
     "scripts/package.json",

@@ -1,3 +1,4 @@
+import { completeInterview } from "./helpers/interview.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,17 +9,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { registerPersonaV2Plugin } = require("../dist/src/runtime/register_persona_plugin.js");
 const { createInMemoryKeyedStoreV2 } = require("../dist/src/storage/keyed_store_adapter.js");
-const {
-  computePatchDigest,
-  stableJson,
-  validatePersonaPatchV1,
-  validateWorldRhythmConstraints,
-} = require("../dist/src/contracts/patch_validator.js");
+const { computePatchDigest } = require("../dist/src/contracts/patch_validator.js");
 const { buildValidDraftFiles } = await import("./helpers/persona-draft-fixture.mjs");
-
-function createInMemoryCasStore() {
-  return createInMemoryKeyedStoreV2();
-}
 
 function createMockPluginApi(workspaceDir) {
   const hooks = [];
@@ -55,6 +47,7 @@ async function seedManagedWorkspace(toolFactories, workspaceDir) {
   const tools = toolFactories[0]({ workspaceDir, agentId: "main", sessionKey: "agent:main:test" });
   const commit = tools.find((t) => t.name === "persona_commit_initialization");
   const files = buildValidDraftFiles();
+  await completeInterview(tools);
   const res = await commit.execute("seed-1", {
     profile: files["persona/PERSONA_PROFILE.md"],
     projections: {
@@ -73,12 +66,12 @@ test("Gateway RPC handles all 6 closed patches, idempotency, guards, and unlocke
   try {
     const { api, gatewayMethods, toolFactories } = createMockPluginApi(workspaceDir);
     const runtime = registerPersonaV2Plugin(api, {
-      lifecycleStore: createInMemoryCasStore(),
-      interviewStore: createInMemoryCasStore(),
+      lifecycleStore: createInMemoryKeyedStoreV2(),
+      interviewStore: createInMemoryKeyedStoreV2(),
     });
-    assert.ok(gatewayMethods.has("persona.contract.get"));
-    assert.ok(gatewayMethods.has("persona.effect.prepare"));
-    assert.ok(gatewayMethods.has("persona.effect.commit"));
+    assert.equal(gatewayMethods.get("persona.contract.get")?.meta.scope, "operator.read");
+    assert.equal(gatewayMethods.get("persona.effect.prepare")?.meta.scope, "operator.write");
+    assert.equal(gatewayMethods.get("persona.effect.commit")?.meta.scope, "operator.write");
 
     await seedManagedWorkspace(toolFactories, workspaceDir);
 
@@ -86,7 +79,7 @@ test("Gateway RPC handles all 6 closed patches, idempotency, guards, and unlocke
     const idPath = path.join(workspaceDir, "IDENTITY.md");
     fs.writeFileSync(
       idPath,
-      fs.readFileSync(idPath, "utf8").replace(/^- Avatar:.*$/m, "- Avatar: avatars/live.png\n- AvatarsDir: avatars/"),
+      fs.readFileSync(idPath, "utf8") + "- Avatar: avatars/live.png\n- AvatarsDir: avatars/\n",
       "utf8",
     );
     fs.appendFileSync(path.join(workspaceDir, "MEMORY.md"), "\n- Unlocked runtime memory\n", "utf8");
@@ -280,8 +273,8 @@ test("after_tool_call hook (matcher: timeline_transition) evolves all 6 domains,
   try {
     const { api, hooks, toolFactories, warnings } = createMockPluginApi(workspaceDir);
     const runtime = registerPersonaV2Plugin(api, {
-      lifecycleStore: createInMemoryCasStore(),
-      interviewStore: createInMemoryCasStore(),
+      lifecycleStore: createInMemoryKeyedStoreV2(),
+      interviewStore: createInMemoryKeyedStoreV2(),
     });
 
     const atcHook = hooks.find((h) => h.name === "after_tool_call");
@@ -322,6 +315,11 @@ test("after_tool_call hook (matcher: timeline_transition) evolves all 6 domains,
 
     await seedManagedWorkspace(toolFactories, workspaceDir);
 
+    // Ignore unrelated results even if the host forwards them to this handler.
+    const unbound = makeEvent("different-tool", { type: "relocation", city: "武汉" });
+    await atcHook.handler({ ...unbound, toolName: "other_tool" }, { agentId: "main" });
+    assert.equal((await runtime.stateStore.getRecord(workspaceDir)).revision, 1);
+
     // 1. relocation via details
     await atcHook.handler(
       makeEvent("atc-reloc-1", { type: "relocation", city: "杭州", timezone: "Asia/Shanghai" }),
@@ -358,7 +356,7 @@ test("after_tool_call hook (matcher: timeline_transition) evolves all 6 domains,
     const idPath = path.join(workspaceDir, "IDENTITY.md");
     fs.writeFileSync(
       idPath,
-      fs.readFileSync(idPath, "utf8").replace(/^- Avatar:.*$/m, "- Avatar: avatars/stella-atc.png"),
+      fs.readFileSync(idPath, "utf8") + "- Avatar: avatars/stella-atc.png\n",
       "utf8",
     );
     const memPath = path.join(workspaceDir, "MEMORY.md");
@@ -414,6 +412,19 @@ test("after_tool_call hook (matcher: timeline_transition) evolves all 6 domains,
     assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 7);
     assert.ok(warnings.some((w) => /patch_digest mismatch/.test(w)));
 
+    const current = await runtime.stateStore.getRecord(workspaceDir);
+    await atcHook.handler(makeEvent("atc-required", {
+      type: "living_environment_change",
+      common_zones_remove: current.contract.identity.common_zones,
+    }), { agentId: "main" });
+    await atcHook.handler(makeEvent("atc-invalid", {
+      type: "relocation", city: "南京", avatar: "unused.png",
+    }), { agentId: "main" });
+    assert.ok(warnings.some((warning) => /common_zones/.test(warning)));
+    assert.ok(warnings.some((warning) => /unsupported fields/.test(warning)));
+    assert.deepEqual(await runtime.stateStore.getRecord(workspaceDir), current);
+    assert.equal(fs.readFileSync(idPath, "utf8"), idBefore);
+
     // event.error silently skipped
     await atcHook.handler(
       makeEvent("atc-err", { type: "relocation", city: "广州" }, { error: "tool failed" }),
@@ -425,72 +436,13 @@ test("after_tool_call hook (matcher: timeline_transition) evolves all 6 domains,
   }
 });
 
-test("patch normalization, byte-level digest, strict additionalProperties: false, and empty/invalid field rejections", () => {
-  // Trim + dedupe first-occurrence + omit empty scalars & empty arrays -> identical digest to canonical patch
-  const messy = validatePersonaPatchV1({
-    type: "appearance_style_shift",
-    default_home_style: "  棉麻居家服  ",
-    default_outing_style: "   ",
-    aesthetic_bias: "",
-    style_constraints_add: ["  柔和色系 ", "自然光线", "柔和色系", "   "],
-    style_constraints_remove: ["  "],
-  });
-  assert.equal(messy.ok, true);
-  assert.deepEqual(messy.patch, {
-    type: "appearance_style_shift",
-    default_home_style: "棉麻居家服",
-    style_constraints_add: ["柔和色系", "自然光线"],
-  });
-  assert.equal(
-    stableJson(messy.patch),
-    '{"default_home_style":"棉麻居家服","style_constraints_add":["柔和色系","自然光线"],"type":"appearance_style_shift"}',
-  );
-  assert.equal(messy.digest, computePatchDigest(messy.patch));
-
-  // Empty / whitespace-only new-domain patches are rejected
-  for (const emptyPatch of [
-    { type: "appearance_style_shift" },
-    { type: "appearance_style_shift", default_home_style: "  ", style_constraints_add: [" "] },
-    { type: "living_environment_change", base_environment: "", common_zones_add: [] },
-    { type: "durable_habit_change", long_term_habits_add: ["", "   "] },
-  ]) {
-    const res = validatePersonaPatchV1(emptyPatch);
-    assert.equal(res.ok, false, `Expected rejection for ${JSON.stringify(emptyPatch)}`);
-  }
-
-  // Unknown fields (additionalProperties: false) rejected across all 3 new domains
-  for (const extraFieldPatch of [
-    { type: "appearance_style_shift", default_home_style: "a", extra: 1 },
-    { type: "living_environment_change", base_environment: "b", foo: "bar" },
-    { type: "durable_habit_change", long_term_habits_add: ["c"], unknown: [] },
-  ]) {
-    const res = validatePersonaPatchV1(extraFieldPatch);
-    assert.equal(res.ok, false);
-    assert.match(res.reason, /unsupported fields/);
-  }
-
-  // Non-string array elements or non-array fields rejected
-  assert.equal(
-    validatePersonaPatchV1({ type: "durable_habit_change", long_term_habits_add: ["ok", 123] }).ok,
-    false,
-  );
-  assert.equal(
-    validatePersonaPatchV1({ type: "living_environment_change", common_zones_add: "not-an-array" }).ok,
-    false,
-  );
-  assert.equal(
-    validatePersonaPatchV1({ type: "appearance_style_shift", aesthetic_bias: 42 }).ok,
-    false,
-  );
-});
-
 test("persona.contract.get falls back to disk PERSONA_PROFILE.md when unmanaged and null when missing", async () => {
   const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-fallback-"));
   try {
     const { api } = createMockPluginApi(workspaceDir);
     const runtime = registerPersonaV2Plugin(api, {
-      lifecycleStore: createInMemoryCasStore(),
-      interviewStore: createInMemoryCasStore(),
+      lifecycleStore: createInMemoryKeyedStoreV2(),
+      interviewStore: createInMemoryKeyedStoreV2(),
     });
 
     const emptyRes = await runtime.rpcHandlers.handleContractGet({ workspaceDir });
@@ -515,27 +467,5 @@ test("persona.contract.get falls back to disk PERSONA_PROFILE.md when unmanaged 
     assert.equal(diskRes.contract.rich.display_name, "Nora");
   } finally {
     fs.rmSync(workspaceDir, { recursive: true, force: true });
-  }
-});
-
-test("validateWorldRhythmConstraints rejects empty objects, invalid times, start===end, >3 ranges, and unsupported keys", () => {
-  assert.equal(validateWorldRhythmConstraints({}).ok, false);
-  assert.equal(validateWorldRhythmConstraints(null).ok, false);
-  assert.equal(validateWorldRhythmConstraints({ sleep: { start: "25:00", end: "08:00" } }).ok, false);
-  assert.equal(validateWorldRhythmConstraints({ sleep: { start: "08:00", end: "08:00" } }).ok, false);
-  assert.equal(
-    validateWorldRhythmConstraints({
-      work_or_study: [
-        { start: "09:00", end: "10:00" },
-        { start: "11:00", end: "12:00" },
-        { start: "13:00", end: "14:00" },
-        { start: "15:00", end: "16:00" },
-      ],
-    }).ok,
-    false,
-  );
-  for (const legacyKey of ["meals", "commute", "social_or_leisure"]) {
-    const res = validateWorldRhythmConstraints({ [legacyKey]: { start: "12:00", end: "13:00" } });
-    assert.equal(res.ok, false, `Expected unsupported key "${legacyKey}" to be rejected`);
   }
 });

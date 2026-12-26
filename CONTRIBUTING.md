@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js `>=24.0.0`
+- Use a Node.js version compatible with both the plugin (`>=24.0.0`) and the locked OpenClaw host (`>=24.16.0 <25 || >=26.1.0` for `2026.12.21`).
 - OpenClaw `>=2026.12.21` (installed in `node_modules` for typecheck and isolated integration tests)
 
 ## Architecture & Coding Rules

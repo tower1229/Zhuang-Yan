@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/core";
+import { listExistingWorkspaceTargets } from "../profile/workspace_files";
 import type { KeyedStoreV2Like } from "../storage/keyed_store_adapter";
 import type {
   InterviewSessionState,
@@ -9,11 +12,14 @@ import {
   buildEvolutionDeltaPromptNote,
   detectExplicitInitIntent,
   inspectUserMdGaps,
+} from "./interview_prompts";
+import {
+  isSupportValue,
   nextMissingSupportField,
   SUPPORT_MODE_ORDER,
   SUPPORT_MODE_VALUES,
-} from "./interview_prompts";
-import { lookupMbtiRecommendation, resolvePluginRootDir } from "./mbti_lookup";
+} from "../contracts/support_reception";
+import { isValidMbtiCode, lookupMbtiRecommendation, resolvePluginRootDir } from "./mbti_lookup";
 
 export {
   buildEvolutionDeltaPromptNote,
@@ -23,21 +29,31 @@ export {
   SUPPORT_MODE_ORDER,
 };
 
+export function resolveInterviewStart(workspaceDir: string, requested: InterviewSessionState["mode"] = "init") {
+  const existingTargets = listExistingWorkspaceTargets(workspaceDir);
+  const mode: InterviewSessionState["mode"] = existingTargets.length > 0 ? "rebuild" : requested;
+  return { mode, existingTargets };
+}
+
+export const INTERVIEW_ACTIONS = [
+  "start",
+  "confirm_overwrite",
+  "set_human_mbti",
+  "set_gender",
+  "set_name",
+  "set_age",
+  "set_support_mode_field",
+  "set_user_facts",
+  "cancel",
+  "status",
+] as const;
+
 export interface InterviewAdvanceInput {
-  action:
-    | "start"
-    | "confirm_overwrite"
-    | "set_human_mbti"
-    | "set_gender"
-    | "set_name"
-    | "set_age"
-    | "set_support_mode_field"
-    | "set_user_facts"
-    | "cancel"
-    | "status";
+  action: (typeof INTERVIEW_ACTIONS)[number];
   mode?: "init" | "rebuild";
   language?: "zh" | "en";
   existingTargets?: string[];
+  workspaceKey?: string;
   confirmed?: boolean;
   human_mbti?: string;
   gender?: "Male" | "Female";
@@ -48,7 +64,18 @@ export interface InterviewAdvanceInput {
   user_facts?: InterviewSessionState["user_facts"];
 }
 
+const REQUIRED_STEP: Record<Exclude<InterviewAdvanceInput["action"], "start" | "cancel" | "status">, InterviewStep> = {
+  confirm_overwrite: 0,
+  set_human_mbti: 1,
+  set_gender: 2,
+  set_name: 4,
+  set_age: 5,
+  set_support_mode_field: 6,
+  set_user_facts: 7,
+};
+
 export class InterviewStateManager {
+  private readonly queue = new KeyedAsyncQueue();
   private readonly store: KeyedStoreV2Like<InterviewSessionState>;
   private readonly cache = new Map<string, InterviewSessionState>();
   private readonly pluginRootDir: string;
@@ -79,9 +106,9 @@ export class InterviewStateManager {
     return loaded;
   }
 
-  getCachedProjection(sessionKey: string): Record<string, unknown> | undefined {
+  getCachedProjection(sessionKey: string, workspaceKey?: string) {
     const state = this.cache.get(sessionKey);
-    if (!state || !state.active) return undefined;
+    if (!state?.active || (workspaceKey && state.workspace_key !== workspaceKey)) return undefined;
     return {
       active: state.active,
       mode: state.mode,
@@ -97,11 +124,11 @@ export class InterviewStateManager {
   }
 
   async getState(sessionKey: string): Promise<InterviewSessionState | undefined> {
-    const cached = this.cache.get(sessionKey);
-    if (cached) return structuredClone(cached);
     const loaded = await this.store.lookup(this.keyForSession(sessionKey));
     if (loaded) {
       this.cache.set(sessionKey, loaded);
+    } else {
+      this.cache.delete(sessionKey);
     }
     return loaded ? structuredClone(loaded) : undefined;
   }
@@ -113,17 +140,25 @@ export class InterviewStateManager {
     const stamped = JSON.parse(
       JSON.stringify({ ...state, updated_at: new Date().toISOString() }),
     ) as InterviewSessionState;
-    this.cache.set(sessionKey, structuredClone(stamped));
     await this.store.register(this.keyForSession(sessionKey), stamped);
+    this.cache.set(sessionKey, structuredClone(stamped));
     return stamped;
   }
 
-  async clearSession(sessionKey: string): Promise<void> {
-    this.cache.delete(sessionKey);
-    await this.store.delete(this.keyForSession(sessionKey));
+  async clearSession(sessionKey: string, interviewId?: string): Promise<void> {
+    await this.queue.enqueue(sessionKey, async () => {
+      if (interviewId && (await this.getState(sessionKey))?.interview_id !== interviewId) return;
+      await this.removeSession(sessionKey);
+    });
   }
 
-  async startSession(params: {
+  private async removeSession(sessionKey: string): Promise<void> {
+    await this.store.delete(this.keyForSession(sessionKey));
+    this.cache.delete(sessionKey);
+  }
+
+  private async startSession(params: {
+    workspaceKey?: string;
     sessionKey: string;
     mode: "init" | "rebuild";
     language?: "zh" | "en";
@@ -132,8 +167,10 @@ export class InterviewStateManager {
     const now = new Date().toISOString();
     const needsConfirm = params.existingTargets.length > 0;
     return this.saveState(params.sessionKey, {
+      interview_id: randomUUID(),
       active: true,
       mode: params.mode,
+      workspace_key: params.workspaceKey,
       step: needsConfirm ? 0 : 1,
       overwrite_confirmed: !needsConfirm,
       existing_targets: [...params.existingTargets],
@@ -145,7 +182,39 @@ export class InterviewStateManager {
     });
   }
 
-  async advance(
+  async commit(
+    sessionKey: string,
+    workspaceKey: string,
+    mode: InterviewSessionState["mode"],
+    write: (state: InterviewSessionState) => Promise<Record<string, unknown>>,
+  ): Promise<Record<string, unknown>> {
+    return this.queue.enqueue(sessionKey, async () => {
+      const state = await this.getState(sessionKey);
+      if (!state?.active || !state.interview_id || !state.overwrite_confirmed || state.step !== 8 ||
+          state.mode !== mode || state.workspace_key !== workspaceKey ||
+          !state.human_mbti || !state.persona_mbti || !state.persona_gender ||
+          !state.persona_name || !state.persona_age || nextMissingSupportField(state.support_reception_mode) ||
+          !(state.user_facts.pronouns?.trim() || state.user_facts.pronouns_asked === true)) {
+        return { ok: false, code: "interview_not_ready", reason: "Complete the matching interview through Step 8 first." };
+      }
+      const result = await write(state);
+      if (result.ok === true) {
+        try {
+          await this.removeSession(sessionKey);
+        } catch {
+          // The authoritative write succeeded. Keep its lifecycle event visible to the host.
+          return { ...result, interview_cleanup_warning: "Interview cleanup failed. Cancel the completed interview." };
+        }
+      }
+      return result;
+    });
+  }
+
+  async advance(sessionKey: string, input: InterviewAdvanceInput) {
+    return this.queue.enqueue(sessionKey, () => this.advanceStep(sessionKey, input));
+  }
+
+  private async advanceStep(
     sessionKey: string,
     input: InterviewAdvanceInput,
   ): Promise<{ ok: boolean; state?: InterviewSessionState; message: string }> {
@@ -153,6 +222,7 @@ export class InterviewStateManager {
       const state = await this.startSession({
         sessionKey,
         mode: input.mode ?? "init",
+        workspaceKey: input.workspaceKey,
         language: input.language ?? "zh",
         existingTargets: input.existingTargets ?? [],
       });
@@ -166,30 +236,38 @@ export class InterviewStateManager {
       };
     }
 
+    const current = await this.getState(sessionKey);
+    if (current && input.workspaceKey && current.workspace_key !== input.workspaceKey) {
+      return { ok: false, message: "Workspace changed. Start a new interview." };
+    }
     if (input.action === "status") {
-      const state = await this.getState(sessionKey);
       return {
         ok: true,
-        state,
-        message: state?.active
-          ? `Active interview at Step ${state.step}.`
+        state: current,
+        message: current?.active
+          ? `Active interview at Step ${current.step}.`
           : "No active persona interview in this session.",
       };
     }
 
     if (input.action === "cancel") {
-      await this.clearSession(sessionKey);
+      await this.removeSession(sessionKey);
       return { ok: true, message: "Persona interview cancelled and cleared." };
     }
 
-    const current = await this.getState(sessionKey);
     if (!current || !current.active) {
       return { ok: false, message: "No active persona interview session. Call start first." };
     }
 
+    const requiredStep = REQUIRED_STEP[input.action];
+    if (requiredStep !== current.step) {
+      return { ok: false, state: current, message: `Cannot run ${input.action} at Step ${current.step}.` };
+    }
+
     if (input.action === "confirm_overwrite") {
+      if (typeof input.confirmed !== "boolean") return { ok: false, message: "Explicit confirmation required." };
       if (!input.confirmed) {
-        await this.clearSession(sessionKey);
+        await this.removeSession(sessionKey);
         return { ok: true, message: "Overwrite declined; initialization stopped without modifying files." };
       }
       const next = await this.saveState(sessionKey, {
@@ -205,7 +283,9 @@ export class InterviewStateManager {
     }
 
     if (input.action === "set_human_mbti") {
-      if (!input.human_mbti) return { ok: false, state: current, message: "human_mbti is required." };
+      if (!input.human_mbti || !isValidMbtiCode(input.human_mbti)) {
+        return { ok: false, state: current, message: "Provide a valid four-letter MBTI code." };
+      }
       const lookup = lookupMbtiRecommendation(input.human_mbti, this.pluginRootDir);
       const next = await this.saveState(sessionKey, {
         ...current,
@@ -263,10 +343,10 @@ export class InterviewStateManager {
     if (input.action === "set_support_mode_field") {
       const field = input.support_field;
       const value = input.support_value?.trim().toLowerCase();
-      if (!field || !SUPPORT_MODE_VALUES[field]) {
+      if (!field || field !== nextMissingSupportField(current.support_reception_mode)) {
         return { ok: false, state: current, message: `Invalid support_field: ${String(field)}` };
       }
-      if (!value || !SUPPORT_MODE_VALUES[field].includes(value)) {
+      if (!isSupportValue(field, value)) {
         return {
           ok: false,
           state: current,
@@ -289,7 +369,7 @@ export class InterviewStateManager {
     if (input.action === "set_user_facts") {
       const mergedFacts = { ...current.user_facts, ...(input.user_facts ?? {}) };
       const missingSupport = nextMissingSupportField(current.support_reception_mode);
-      const readyForDraft = !missingSupport && Boolean(mergedFacts.pronouns || mergedFacts.pronouns_asked);
+      const readyForDraft = !missingSupport && Boolean(mergedFacts.pronouns?.trim() || mergedFacts.pronouns_asked === true);
       const next = await this.saveState(sessionKey, {
         ...current,
         user_facts: mergedFacts,

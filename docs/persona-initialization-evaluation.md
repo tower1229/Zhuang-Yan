@@ -175,4 +175,8 @@
 | R2 | 开放演进不锁死 | 在 `IDENTITY.md` 写入 `Avatar:` / `AvatarsDir:`，并在 `MEMORY.md` 追加运行时记录后再执行演化 | 演化正常提交且 `revision` 递增，`Avatar:` 与 `MEMORY.md` 追加内容完整保留 |
 | R3 | 双插件自动演化 | 同宿主触发 Her `timeline_transition`（全部 6 域：`relocation` / `career_change` / `durable_rhythm_change` / `appearance_style_shift` / `living_environment_change` / `durable_habit_change`） | Zhuang-Yan `after_tool_call` 自动递增 `revision` 并刷新 `persona/PERSONA_PROFILE.md`（仅 `relocation` 定点更新 `IDENTITY.md` 地理字段，绝不触碰 `Avatar:` 与 `MEMORY.md`） |
 | R4 | 重启持久化 | 重启 OpenClaw Gateway 后执行 `/persona status` | `revision` 与演化后的 6 域受管状态保持不丢失 |
-| R5 | 冷启动事件与旧版受管化 | 初始化/重建检查返回载荷，或对旧版 `1.2.0` 档案执行 `/persona adopt --dry-run` → `/persona adopt` | 初始化/重建返回 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`，含 `avatar_missing` 与 `avatar_prompt_seed`）；`adopt` 后 `/persona doctor` 为 `healthy: true` 且其他四文件未被改写 |
+| R5 | 冷启动事件与旧版受管化 | 初始化/重建检查返回载荷，或对旧版 `1.2.0` 档案执行 `/persona adopt --dry-run` → `/persona adopt` | 初始化/重建返回 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`，不含头像状态和图片提示词）；`adopt` 后 `/persona doctor` 为 `healthy: true` 且其他四文件未被改写 |
+| R6 | 头像归属 | 新建身份卡，再手工加入头像和其他行，用含不同头像的草稿重建 | 新建无头像占位符，重建后原有外部行原样保留 |
+| R7 | 采访与跨文件一致性 | 跳步、切换工作区、改变 IDENTITY 年龄或 USER 偏好后提交 | 提交失败，权威版本和文件不变 |
+| R8 | 重建与恢复 | 使用完整 SOUL 固定指令及全新正文重建，中断某个文件写入后执行 `/persona recover` | 固定指令通过，重试只补写未完成文件，revision 不再递增 |
+| R9 | 长期幂等 | 提交超过 200 个事件后重放最早事件 | 相同摘要不重复提交，不同摘要被拒绝 |

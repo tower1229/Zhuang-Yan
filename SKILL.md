@@ -26,8 +26,8 @@ metadata:
 - **执行逻辑**：
   1. 立即读取 `references/protocols/persona-update.md`。
   2. 只从用户当前消息中提取 JSON 格式的 `persona_update_data`。
-  3. 仅对 `IDENTITY.md` 和 `persona/PERSONA_PROFILE.md` 执行精准的增量修改（Incremental Patching）。
-  4. 快速完成后极简确认，不需要执行复杂的初始化流程。
+  3. 先区分受管插件与独立 Skill。原生插件环境只走受管更新协议，绝不直接写工作区文件。仅在已确认的独立、非受管模式下才允许定点修改 PROFILE 与 IDENTITY。
+  4. 收到提交与同步成功的结果再确认完成。状态不明、权限不足或同步失败时说明原因，禁止绕过插件写入。
 
 ### 选项 B：人格初始化或重建
 
@@ -79,7 +79,7 @@ metadata:
 ### 最小执行顺序
 
 1. 先用本文件判断是否应该启动初始化。
-2. 确认触发后，再读 `references/protocols/initialization-flow.md` 并完成采访。
+2. 确认触发后，再读 `references/protocols/initialization-flow.md` 并完成采访。原生插件环境先调用 `persona_interview_advance` 的 `start`，逐步记录回答和覆盖确认。若用户已用 `/persona init` 启动，则通过 `status` 继续当前采访。
 
 - 目的是锁定采访顺序与语言，不得自由改写采访逻辑。
 
@@ -95,10 +95,9 @@ metadata:
    - `references/mbti/<human_mbti>.md`
    - `references/mbti/<persona_mbti>.md`
    - 目的是只在需要时加载模板、人格知识与消费语义，避免过早污染生成。
-5. 五文件草案通过审核后，按前述持久写入授权直接写入，不重复索要确认。
-6. 写入完成后，明确告知用户初始化完成、哪些文件已更新，以及是否覆盖了现有人格；并检查工具返回的 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`）：
-   - `Her`（`stella-timeline-plugin`）会自动消费 `lifecycle_event` 写入首条初始活跃时间线事件。
-   - **当 `lifecycle_event.avatar_missing === true` 时**：在收口步骤中引导触发 `stella-selfie`，基于 `lifecycle_event.avatar_prompt_seed`（`display_name`、`age`、`gender`、`life_stage`、`aesthetic_bias`、`default_outing_style`、`base_environment`、`home_city`）生成初代定妆照写入 `assets/`，并仅定点更新 `IDENTITY.md` 的 `- Avatar:` 行（不覆盖其他字段）。若 `avatar_missing === false` 或当前环境未启用 `stella-selfie`/生图能力，则直接跳过，不影响初始化完成。
+5. 原生插件环境在同一会话、同一工作区按序进入 Step 8 后，仅使用当前模式匹配的 `persona_commit_initialization` 或 `persona_rebuild_managed_profile` 提交，并遵守宿主人工审批。禁止在工具失败时改用直接写入。仅在独立非受管模式下，按前述持久写入授权直接写入。
+6. 仅在写入成功后说明更新的文件和覆盖范围。工具返回 `projection_pending` 时，说明未完成的同步，先通过 `/persona doctor` 检查，重试同一批准稿或执行 `/persona recover`。不要重新起草或重复提交新版本。
+7. 头像由用户按 Stella-Selfie 的要求自行设置。不要创建、修改、删除、检查 `Avatar`、`AvatarsDir` 或其他头像字段，不生成图片，不请求其他技能生成头像。
 
 ### 初始化期间的非协商规则
 
@@ -127,14 +126,14 @@ metadata:
 
 - 起草时必须使用具体文件路径读取上下文，不要出现空的 `Read` 或笼统的“读取现有文件”。
 - `SOUL.md` 只能基于 `references/runtime-context/SOUL.template.md` 实例化后整文件覆盖，不要读取旧 `SOUL.md` 做局部续写。
-- `IDENTITY.md` 只允许定点更新卡片区和基础资料区：`Name / Creature / Vibe / Emoji / Avatar / Age / Gender / City / Home Country / Home Timezone / Language / MBTI`；不要整文件覆盖它的其他手工内容。
+- `IDENTITY.md` 只允许定点更新卡片区和基础资料区：`Name / Creature / Vibe / Emoji / Age / Gender / City / Home Country / Home Timezone / Language / MBTI`；不要整文件覆盖它的其他手工内容。
 - 若初始化后五文件未通过结构检查与 freshness audit，就不能结束本轮；必须回炉重写，而不是带着失败产物落盘。
 - 旧文件只允许在新稿完成后用于 freshness audit；不要边看旧文边改写新文。
 - 起草时禁止使用可迁移到任意用户的泛支持句，如“我会永远陪伴你”“我会一直理解你”；所有支持表述都必须绑定具体互动信号或关系任务。
 
 ### 回退行为
 
-如果请求不属于显式人格初始化，请简短说明本 Skill 只处理人格初始化，并要求用户给出明确初始化指令。
+如果请求既不满足选项 A 的增量更新条件，也不属于显式初始化或重建，就停止本流程，不启动采访或写入文件。
 
 ---
 
@@ -143,6 +142,6 @@ metadata:
 当作为 OpenClaw 原生插件（`persona-plugin` v2.0.0）加载时：
 
 - **权威存储**：受管 `PersonaContractV1` 持久化在 `openKeyedStoreV2`（`persona-lifecycle-v2`）；`MEMORY.md`、`USER.md`、`SOUL.md` 与 `IDENTITY.md` 的 `Avatar:` 字段均保持开放演进，不再做五文件 SHA-256 锁死。
-- **阶段化采访、硬门禁与冷启动事件**：通过 `persona_interview_advance` 与 `before_prompt_build` 分步推进采访；落盘时调用 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`（受 `before_tool_call` critical 审批保护，并执行确定性质量门禁），返回结果同时在 `content[0].text` 与 `details` 中附带 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`），用于触发 `Her` 首条场景冷启动以及在 `avatar_missing === true` 时引导 `stella-selfie` 生成初代定妆照。
-- **零 LLM 命令与旧人设受管化**：支持 `/persona status`、`/persona doctor`、`/persona init [--rebuild] [--en]`、`/persona adopt [--dry-run] [--sync]`（别名 `/persona import`）、`/persona export [--sync]`。对本机已有的旧版 `1.2.0` `persona/PERSONA_PROFILE.md`，可先执行 `/persona adopt --dry-run` 预览，再执行 `/persona adopt`（或 `/persona adopt --sync`）一次性平滑升级为 v2 受管状态，不丢失原人设且不触碰 `SOUL.md`、`MEMORY.md`、`USER.md`、`IDENTITY.md`。
+- **阶段化采访、硬门禁与冷启动事件**：通过 `persona_interview_advance` 与 `before_prompt_build` 分步推进采访；落盘时调用 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`（受 `before_tool_call` critical 审批保护，并执行确定性质量门禁），返回结果同时在 `content[0].text` 与 `details` 中附带 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`），供 `Her` 启动首条场景。
+- **零 LLM 命令与旧人设受管化**：支持 `/persona status`、`/persona doctor`、`/persona recover`、`/persona init [--rebuild] [--en]`、`/persona adopt [--dry-run] [--sync]`（别名 `/persona import`）、`/persona export [--sync]`。对本机已有的旧版 `1.2.0` `persona/PERSONA_PROFILE.md`，可先执行 `/persona adopt --dry-run` 预览，再执行 `/persona adopt`（或 `/persona adopt --sync`）一次性平滑升级为 v2 受管状态，不丢失原人设且不触碰 `SOUL.md`、`MEMORY.md`、`USER.md`、`IDENTITY.md`。
 - **同宿主双插件 6 域封闭演化**：通过 OpenClaw 原生 `after_tool_call`（`matcher: ["timeline_transition"]`、`after_tool_call_v2`）自动承接 Her（stella-timeline-plugin v3.0+）的全部 6 个封闭演化域（`relocation`、`career_change`、`durable_rhythm_change`、`appearance_style_shift`、`living_environment_change`、`durable_habit_change`）并同步导出 `persona/PERSONA_PROFILE.md` 快照（绝不触碰 `IDENTITY.md` 的 `Avatar:` 与 `MEMORY.md`）；同时保留 `persona.contract.get`、`persona.effect.prepare`、`persona.effect.commit` Gateway RPC 供外部 CLI / Control UI / 运维调用。

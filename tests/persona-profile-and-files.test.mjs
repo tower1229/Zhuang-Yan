@@ -12,13 +12,46 @@ const {
   parseWorldRhythmConstraintsText,
   renderPersonaProfileMarkdown,
 } = require("../dist/src/profile/profile_markdown.js");
-const { patchIdentityManagedFields } = require("../dist/src/profile/identity_card.js");
 const {
-  isWorkspaceAvatarMissing,
-  syncEvolutionWorkspaceFiles,
-  writeInitializationWorkspaceFiles,
+  extractIdentityFields,
+  patchIdentityManagedFields,
+  patchIdentityRelocation,
+} = require("../dist/src/profile/identity_card.js");
+const {
+  atomicWriteTextFile,
+  planInitialization,
+  writeInitializationTarget,
+  writeProfile,
+  writeRelocation,
 } = require("../dist/src/profile/workspace_files.js");
 const { buildValidDraftFiles } = await import("./helpers/persona-draft-fixture.mjs");
+
+test("a failed replacement reports both the write error and any unremoved temporary file", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-write-"));
+  const target = path.join(dir, "USER.md");
+  const writeError = new Error("replace failed");
+  const cleanupError = new Error("file locked");
+  const remove = fs.rmSync;
+  let staged;
+  t.after(() => remove(dir, { recursive: true, force: true }));
+  fs.writeFileSync(target, "original");
+  t.mock.method(fs, "renameSync", (source) => {
+    staged = source;
+    throw writeError;
+  });
+  t.mock.method(fs, "rmSync", (file, options) => {
+    if (file === staged) throw cleanupError;
+    return remove(file, options);
+  });
+  assert.throws(() => atomicWriteTextFile(target, "draft"), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [writeError, cleanupError]);
+    assert.match(error.message, /replace failed/);
+    assert.ok(error.message.includes(path.basename(staged)));
+    return true;
+  });
+  assert.equal(fs.readFileSync(target, "utf8"), "original");
+});
 
 test("PERSONA_PROFILE.md parse -> contract -> render -> parse round-trip is lossless for rich fields and closeness_preference", () => {
   for (const closenessPreference of ["reserved", "respectful", "proactive"]) {
@@ -56,6 +89,15 @@ test("PERSONA_PROFILE.md parse -> contract -> render -> parse round-trip is loss
   }
 });
 
+test("single bracketed list items stay literal on profile export and re-import", () => {
+  const files = buildValidDraftFiles();
+  const contract = buildPersonaContractFromProfile(parsePersonaProfileMarkdown(files["persona/PERSONA_PROFILE.md"]));
+  contract.identity.common_zones = ["[park, flat]"];
+  contract.appearance.style_constraints = ["[]"];
+  const exported = renderPersonaProfileMarkdown(contract);
+  assert.deepEqual(buildPersonaContractFromProfile(parsePersonaProfileMarkdown(exported)), contract);
+});
+
 test("IDENTITY.md rebuild preserves Avatar/AvatarsDir/third-party lines without carrying over stale Creature/Vibe/Emoji", () => {
   const existing = [
     "- Name: OldIris",
@@ -90,7 +132,7 @@ test("IDENTITY.md rebuild preserves Avatar/AvatarsDir/third-party lines without 
   assert.doesNotMatch(rebuilt, /🌧️/);
 });
 
-test("writeInitializationWorkspaceFiles and syncEvolutionWorkspaceFiles keep MEMORY/USER/SOUL unlocked", () => {
+test("Initialization and evolution projections keep MEMORY/USER/SOUL unlocked", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-files-"));
   try {
     const files = buildValidDraftFiles();
@@ -105,14 +147,18 @@ test("writeInitializationWorkspaceFiles and syncEvolutionWorkspaceFiles keep MEM
       "utf8",
     );
 
-    const written = writeInitializationWorkspaceFiles({
-      workspaceDir: tmpDir,
-      files,
-      contract,
-      revision: 1,
-      updatedAt: "2026-12-26T00:00:00.000Z",
-    });
-    assert.equal(written.length, 5);
+    files["IDENTITY.md"] += "- Avatar: {avatar image path}\n";
+    const plan = planInitialization(tmpDir, files, "init", { session_key: "test", id: "1" });
+    const record = { contract, revision: 1, updated_at: "2026-12-26T00:00:00.000Z" };
+    assert.equal(plan.remaining.length, 5);
+    for (const target of plan.remaining) {
+      writeInitializationTarget(tmpDir, target, record, {
+        profile_text: files["persona/PERSONA_PROFILE.md"],
+        soul_text: files["SOUL.md"],
+        memory_text: files["MEMORY.md"],
+      }, plan);
+    }
+    assert.doesNotMatch(fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"), /avatar image path/);
     assert.match(
       fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"),
       /^- Avatar: avatars\/preexisting\.png$/m,
@@ -126,14 +172,9 @@ test("writeInitializationWorkspaceFiles and syncEvolutionWorkspaceFiles keep MEM
     const updatedContract = structuredClone(contract);
     updatedContract.identity.home_city = "东京";
     updatedContract.identity.home_timezone = "Asia/Tokyo";
-    const synced = syncEvolutionWorkspaceFiles({
-      workspaceDir: tmpDir,
-      contract: updatedContract,
-      patch: { type: "relocation", city: "东京", timezone: "Asia/Tokyo" },
-      revision: 2,
-      updatedAt: "2026-12-26T01:00:00.000Z",
-    });
-    assert.deepEqual(synced, ["persona/PERSONA_PROFILE.md", "IDENTITY.md"]);
+    writeProfile(tmpDir, { contract: updatedContract, revision: 2, updated_at: "2026-12-26T01:00:00.000Z" });
+    writeRelocation(tmpDir, { type: "relocation", city: "东京", timezone: "Asia/Tokyo" });
+    assert.match(fs.readFileSync(path.join(tmpDir, "persona/PERSONA_PROFILE.md"), "utf8"), /revision: 2/);
     assert.match(fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"), /^- City: 东京$/m);
     assert.match(fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"), /^- Home Timezone: Asia\/Tokyo$/m);
     assert.match(
@@ -146,24 +187,26 @@ test("writeInitializationWorkspaceFiles and syncEvolutionWorkspaceFiles keep MEM
   }
 });
 
-test("isWorkspaceAvatarMissing distinguishes missing, placeholder, broken local path, valid local file, and HTTPS URL", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-avatar-"));
-  try {
-    assert.equal(isWorkspaceAvatarMissing(tmpDir, "- Name: Iris\n- Avatar:\n"), true);
-    assert.equal(isWorkspaceAvatarMissing(tmpDir, "- Name: Iris\n- Avatar: {avatar}\n"), true);
-    assert.equal(isWorkspaceAvatarMissing(tmpDir, "- Name: Iris\n- Avatar: <path>\n"), true);
-    assert.equal(isWorkspaceAvatarMissing(tmpDir, "- Name: Iris\n- Avatar: assets/missing.png\n"), true);
-    assert.equal(
-      isWorkspaceAvatarMissing(tmpDir, "- Name: Iris\n- Avatar: https://example.com/iris.png\n"),
-      false,
-    );
-
-    fs.mkdirSync(path.join(tmpDir, "assets"), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, "assets", "iris.png"), "png", "utf8");
-    assert.equal(isWorkspaceAvatarMissing(tmpDir, "- Name: Iris\n- Avatar: assets/iris.png\n"), false);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+test("Avatar fields are opaque user data even when the draft includes a non-empty or placeholder value", () => {
+  const external = "* **Avatar:**  ./my  photo.png  \r\n- AvatarsDir: ./extras\r\n- Avatar:\r\n";
+  assert.throws(() => patchIdentityRelocation(external, { city: "杭州\n- Avatar: injected.png" }), /multiline/);
+  assert.throws(() => patchIdentityManagedFields(external, { vibe: "calm\r- Avatar: injected.png" }), /multiline/);
+  for (const avatar of ["new.png", "{avatar image path}", "", undefined]) {
+    const draft = { name: "Iris", avatar };
+    const result = patchIdentityManagedFields("- Name: Old\r\n" + external, draft);
+    assert.ok(result.startsWith("- Name: Iris\r\n" + external));
+    assert.equal(result.match(/Avatar:/g).length, 2);
+    assert.doesNotMatch(patchIdentityManagedFields("", draft), /Avatar/);
   }
+});
+
+test("legacy Home City maps to City without claiming external identity labels", () => {
+  const external = "- Avatar: old.png\r\n- Public Name: Iris\r\n- AvatarsDir: photos/\r\n";
+  const base = "* **Home City:** Chengdu\r\n" + external;
+  assert.deepEqual(extractIdentityFields(base), { city: "Chengdu" });
+  const relocated = patchIdentityRelocation(base, { city: "Hangzhou" });
+  assert.equal(relocated, "- City: Hangzhou\r\n" + external);
+  assert.deepEqual(extractIdentityFields(relocated), { city: "Hangzhou" });
 });
 
 test("parseWorldRhythmConstraintsText parses multiline YAML, array ranges, and { ranges } syntax", () => {
@@ -182,4 +225,33 @@ test("parseWorldRhythmConstraintsText parses multiline YAML, array ranges, and {
   });
   assert.equal(parseWorldRhythmConstraintsText(""), undefined);
   assert.equal(parseWorldRhythmConstraintsText("sleep: { bad json"), undefined);
+});
+
+test("legacy fenced YAML, inline lists and indented rhythm blocks survive conversion and export", () => {
+  const markdown = [
+    "# PERSONA_PROFILE", "## Meta", "- home_city: Chengdu", "## Identity",
+    "```yaml", "display name: Iris", "common_zones: [studio, park]", "",
+    "routine_context:", "  - sketching", "\t- reading", "malformed", "```",
+    "## Stable Memory", "- long_term_habits: [walking, tea]",
+    "## Daily Rhythm Tendencies", "- world_rhythm_constraints:",
+    "  sleep: {start: '23:00', end: '07:00'}",
+    "  exercise: [{start: '17:00', end: '18:00'}]",
+  ].join("\r\n");
+  const parsed = parsePersonaProfileMarkdown(markdown);
+  assert.equal(parsed.parse_warnings.length, 1);
+  assert.match(parsed.parse_warnings[0], /malformed YAML line/);
+  const contract = buildPersonaContractFromProfile(parsed);
+  assert.equal(contract.rich.display_name, "Iris");
+  assert.deepEqual(contract.identity.common_zones, ["studio", "park"]);
+  assert.deepEqual(contract.identity.routine_context, ["sketching", "reading"]);
+  assert.deepEqual(contract.memory.long_term_habits, ["walking", "tea"]);
+  assert.deepEqual(contract.world_rhythm_constraints, {
+    sleep: { start: "23:00", end: "07:00" },
+    exercise: { start: "17:00", end: "18:00" },
+  });
+  const exported = renderPersonaProfileMarkdown(contract, { revision: 1, updated_at: "2026-12-26T00:00:00Z" });
+  assert.deepEqual(buildPersonaContractFromProfile(parsePersonaProfileMarkdown(exported)), contract);
+  assert.equal(parseWorldRhythmConstraintsText("sleep: {start: broken}"), undefined);
+  assert.equal(parseWorldRhythmConstraintsText("{unparseable"), undefined);
+  assert.equal(parsePersonaProfileMarkdown("  ").found, false);
 });

@@ -143,20 +143,23 @@ export function openRetainedKeyedStore<T>(
   namespace: string,
 ): KeyedStoreV2Like<T> {
   try {
-    if (typeof api.runtime?.state?.openKeyedStoreV2 === "function") {
-      return api.runtime.state.openKeyedStoreV2<T>({
-        namespace,
-        retention: "retained",
-      }) as unknown as KeyedStoreV2Like<T>;
+    const store = api.runtime?.state?.openKeyedStoreV2?.<T>({ namespace, retention: "retained" });
+    if (!store || !store.observe || !store.compareAndApply || !store.register ||
+        !store.lookup || !store.delete || !store.entries) {
+      throw new Error("openKeyedStoreV2 is missing required operations");
     }
+    return store;
   } catch (error) {
-    api.logger?.warn?.(
-      `openKeyedStoreV2 unavailable for ${namespace}; using in-memory fallback: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
+    api.logger?.warn?.(`Cannot open retained persona store ${namespace}: ${String(error)}`);
+    // Keep diagnostics available, but never acknowledge a volatile read or write.
+    const unavailable = async (): Promise<never> => {
+      throw new Error(`persona_storage_unavailable: ${namespace}`);
+    };
+    return {
+      register: unavailable, lookup: unavailable, delete: unavailable, entries: unavailable,
+      observe: unavailable, compareAndApply: unavailable, clear: unavailable,
+    };
   }
-  return createInMemoryKeyedStoreV2<T>();
 }
 
 /**

@@ -34,6 +34,10 @@ function normalizeMbtiCode(raw: string): string {
   return String(raw || "").trim().toUpperCase();
 }
 
+export function isValidMbtiCode(raw: string): boolean {
+  return VALID_MBTI_RE.test(normalizeMbtiCode(raw));
+}
+
 function loadCachedIndex(pluginRootDir: string): RawMbtiIndex {
   const cached = indexCache.get(pluginRootDir);
   if (cached) return cached;

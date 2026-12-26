@@ -1,4 +1,5 @@
 import path from "node:path";
+import { normalizeWorkspacePath } from "../storage/keyed_store_adapter";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 
 export interface WorkspaceResolveContext {
@@ -6,6 +7,8 @@ export interface WorkspaceResolveContext {
   agentId?: string;
   sessionKey?: string;
 }
+
+export class WorkspaceScopeError extends Error {}
 
 export function resolveAgentId(ctx?: { agentId?: string; sessionKey?: string }): string {
   if (typeof ctx?.agentId === "string" && ctx.agentId.trim()) {
@@ -30,28 +33,35 @@ export function resolveWorkspaceDir(
     return path.resolve(ctx.workspaceDir.trim());
   }
 
-  const defaultWorkspace = (
-    api.config as { agents?: { defaults?: { workspace?: string } } } | undefined
-  )?.agents?.defaults?.workspace;
-  if (typeof defaultWorkspace === "string" && defaultWorkspace.trim()) {
-    return path.resolve(defaultWorkspace.trim());
-  }
-
   const agentId = resolveAgentId(ctx);
-  try {
-    if (typeof api.runtime?.agent?.resolveAgentWorkspaceDir === "function" && api.config) {
-      const resolved = api.runtime.agent.resolveAgentWorkspaceDir(api.config, agentId);
-      if (typeof resolved === "string" && resolved.trim()) {
-        return path.resolve(resolved.trim());
-      }
-    }
-  } catch {
-    // Fall through to api.resolvePath / process.cwd().
+  if (typeof api.runtime?.agent?.resolveAgentWorkspaceDir === "function" && api.config) {
+    const resolved = api.runtime.agent.resolveAgentWorkspaceDir(api.config, agentId);
+    if (resolved?.trim()) return path.resolve(resolved.trim());
+    throw new Error("OpenClaw returned an empty agent workspace");
   }
 
-  if (typeof api.resolvePath === "function") {
-    return path.resolve(api.resolvePath("."));
+  // Limited hosts without the resolver may only use an unambiguous configured path.
+  const agents = api.config?.agents;
+  const configured = agents?.entries?.[agentId]?.workspace ??
+    (agentId === "main" && Object.keys(agents?.entries ?? {}).every((id) => id === "main")
+      ? agents?.defaults?.workspace
+      : undefined);
+  if (configured?.trim()) {
+    const resolved = api.resolvePath?.(configured.trim()) ?? configured.trim();
+    if (path.isAbsolute(resolved)) return path.resolve(resolved);
   }
+  throw new Error("Unable to resolve the OpenClaw agent workspace");
+}
 
-  return path.resolve(process.cwd());
+/** Paths from RPC parameters and tool results are assertions, never routing authority. */
+export function resolveBoundWorkspace(
+  api: OpenClawPluginApi,
+  agentId: string,
+  claimedPath?: string,
+): string {
+  const workspaceDir = resolveWorkspaceDir(api, { agentId });
+  if (claimedPath && normalizeWorkspacePath(claimedPath) !== normalizeWorkspacePath(workspaceDir)) {
+    throw new WorkspaceScopeError("workspace_mismatch");
+  }
+  return workspaceDir;
 }

@@ -1,10 +1,11 @@
 import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
-import { buildPersonaDoctorReport } from "../commands/persona_command";
-import type { InterviewStateManager } from "../interview/interview_state";
+import { getPersonaCapabilities } from "../contracts/capabilities";
+import { SUPPORT_MODE_ORDER } from "../contracts/support_reception";
+import { INTERVIEW_ACTIONS, resolveInterviewStart, type InterviewStateManager } from "../interview/interview_state";
+import { isPlainRecord } from "../lib/guards";
 import type { PersonaPluginRuntimeConfig } from "../plugin_metadata";
-import { listExistingWorkspaceTargets } from "../profile/workspace_files";
 import type { LlmCompleteRuntimeLike } from "../quality/quality_gate";
-import { getPersonaCapabilities } from "../rpc/gateway_methods";
+import { buildPersonaDoctorReport } from "../runtime/persona_doctor";
 import type { PersonaLifecycleService } from "../runtime/persona_lifecycle_service";
 import type { PersonaWorkspaceDraftFiles } from "../types/persona_contract";
 
@@ -12,6 +13,22 @@ function wrapToolPayload(payload: unknown) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
     details: payload,
+  };
+}
+
+const EMPTY_PARAMETERS = { type: "object", properties: {}, additionalProperties: false } as const;
+
+function readDraftFiles(value: unknown): PersonaWorkspaceDraftFiles {
+  const input = isPlainRecord(value) ? value : {};
+  const projections = isPlainRecord(input.projections) ? input.projections : {};
+  // Preserve the approved text exactly. The quality gate reports missing or mistyped files.
+  const markdown = (text: unknown) => typeof text === "string" ? text : "";
+  return {
+    "persona/PERSONA_PROFILE.md": markdown(input.profile),
+    "SOUL.md": markdown(projections["SOUL.md"]),
+    "MEMORY.md": markdown(projections["MEMORY.md"]),
+    "IDENTITY.md": markdown(projections["IDENTITY.md"]),
+    "USER.md": markdown(projections["USER.md"]),
   };
 }
 
@@ -32,7 +49,7 @@ const COMMIT_FILES_SCHEMA = {
       properties: {
         "SOUL.md": { type: "string", minLength: 1 },
         "MEMORY.md": { type: "string", minLength: 1 },
-        "IDENTITY.md": { type: "string", minLength: 1 },
+        "IDENTITY.md": { type: "string", minLength: 1, description: "Managed identity fields only. Omit Avatar and other external fields." },
         "USER.md": { type: "string", minLength: 1 },
       },
     },
@@ -46,18 +63,7 @@ const INTERVIEW_ADVANCE_SCHEMA = {
   properties: {
     action: {
       type: "string",
-      enum: [
-        "start",
-        "confirm_overwrite",
-        "set_human_mbti",
-        "set_gender",
-        "set_name",
-        "set_age",
-        "set_support_mode_field",
-        "set_user_facts",
-        "cancel",
-        "status",
-      ],
+      enum: INTERVIEW_ACTIONS,
     },
     mode: { type: "string", enum: ["init", "rebuild"] },
     language: { type: "string", enum: ["zh", "en"] },
@@ -68,13 +74,7 @@ const INTERVIEW_ADVANCE_SCHEMA = {
     persona_age: { type: "integer", minimum: 16, maximum: 99 },
     support_field: {
       type: "string",
-      enum: [
-        "expressiveness",
-        "pacing",
-        "closeness_preference",
-        "emotional_intensity_tolerance",
-        "first_need_when_distressed",
-      ],
+      enum: SUPPORT_MODE_ORDER,
     },
     support_value: { type: "string" },
     user_facts: {
@@ -111,32 +111,25 @@ export function createPersonaTools(deps: {
     llmRuntime,
   } = deps;
 
+  const workspaceKey = lifecycleService.scopeKey(workspaceDir, agentId);
   const handleCommit = async (isRebuild: boolean, rawParams: unknown) => {
-    const input = (rawParams ?? {}) as {
-      profile?: string;
-      projections?: Record<string, string>;
-    };
-    const files: PersonaWorkspaceDraftFiles = {
-      "persona/PERSONA_PROFILE.md": String(input.profile ?? ""),
-      "SOUL.md": String(input.projections?.["SOUL.md"] ?? ""),
-      "MEMORY.md": String(input.projections?.["MEMORY.md"] ?? ""),
-      "IDENTITY.md": String(input.projections?.["IDENTITY.md"] ?? ""),
-      "USER.md": String(input.projections?.["USER.md"] ?? ""),
-    };
-
-    const result = await lifecycleService.commitOrRebuildProfile({
-      workspaceDir,
-      agentId,
-      isRebuild,
-      files,
-      llmRuntime,
-      enableLlmQualityReview: runtimeCfg.enableLlmQualityReview,
-      llmReviewTimeoutMs: runtimeCfg.llmReviewTimeoutMs,
-    });
-
-    if (result.ok === true) {
-      await interviewManager.clearSession(sessionKey);
-    }
+    const files = readDraftFiles(rawParams);
+    const result = await interviewManager.commit(
+      sessionKey,
+      workspaceKey,
+      isRebuild ? "rebuild" : "init",
+      (interview) => lifecycleService.commitOrRebuildProfile({
+        workspaceDir,
+        agentId,
+        sessionKey,
+        isRebuild,
+        interview,
+        files,
+        llmRuntime,
+        enableLlmQualityReview: runtimeCfg.enableLlmQualityReview,
+        llmReviewTimeoutMs: runtimeCfg.llmReviewTimeoutMs,
+      }),
+    );
     return wrapToolPayload(result);
   };
 
@@ -146,11 +139,7 @@ export function createPersonaTools(deps: {
       label: "Persona lifecycle status",
       description:
         "Read authoritative managed PersonaContractV1 status, revision, recent evolutions, and capabilities from openKeyedStoreV2.",
-      parameters: {
-        type: "object",
-        properties: {},
-        additionalProperties: false,
-      } as unknown as AnyAgentTool["parameters"],
+      parameters: EMPTY_PARAMETERS,
       async execute() {
         const record = await lifecycleService.getRecord(workspaceDir, agentId);
         return wrapToolPayload({
@@ -168,16 +157,14 @@ export function createPersonaTools(deps: {
       label: "Persona lifecycle doctor",
       description:
         "Diagnose managed persona contract health, projection sync status, and workspace file posture.",
-      parameters: {
-        type: "object",
-        properties: {},
-        additionalProperties: false,
-      } as unknown as AnyAgentTool["parameters"],
+      parameters: EMPTY_PARAMETERS,
       async execute() {
         const report = await buildPersonaDoctorReport({
           workspaceDir,
           agentId,
           lifecycleService,
+          interviewManager,
+          sessionKey,
         });
         return wrapToolPayload(report);
       },
@@ -187,14 +174,13 @@ export function createPersonaTools(deps: {
       label: "Advance persona interview",
       description:
         "Advance, query, or cancel the phased Step 0-8 persona initialization/rebuild interview state machine for this session.",
-      parameters: INTERVIEW_ADVANCE_SCHEMA as unknown as AnyAgentTool["parameters"],
+      parameters: INTERVIEW_ADVANCE_SCHEMA,
       async execute(_callId, params) {
         const input = (params ?? {}) as Parameters<InterviewStateManager["advance"]>[1];
-        const existingTargets =
-          input.action === "start" ? listExistingWorkspaceTargets(workspaceDir) : undefined;
         const result = await interviewManager.advance(sessionKey, {
           ...input,
-          ...(existingTargets ? { existingTargets } : {}),
+          workspaceKey,
+          ...(input.action === "start" ? resolveInterviewStart(workspaceDir, input.mode) : {}),
         });
         return wrapToolPayload(result);
       },
@@ -203,8 +189,8 @@ export function createPersonaTools(deps: {
       name: "persona_commit_initialization",
       label: "Commit Persona initialization",
       description:
-        "Validate through the deterministic quality gate, commit revision 1 to openKeyedStoreV2, and write the 5 workspace persona files (preserving existing IDENTITY.md Avatar).",
-      parameters: COMMIT_FILES_SCHEMA as unknown as AnyAgentTool["parameters"],
+        "Requires a matching, confirmed Step 8 interview. Validate through the deterministic quality gate, commit revision 1 to openKeyedStoreV2, and write the 5 workspace persona files (preserving existing IDENTITY.md Avatar).",
+      parameters: COMMIT_FILES_SCHEMA,
       async execute(_callId, params) {
         return handleCommit(false, params);
       },
@@ -213,8 +199,8 @@ export function createPersonaTools(deps: {
       name: "persona_rebuild_managed_profile",
       label: "Rebuild managed Persona Profile",
       description:
-        "Validate through the deterministic quality gate and freshness audit, increment revision in openKeyedStoreV2, and rebuild the 5 workspace persona files (preserving existing IDENTITY.md Avatar).",
-      parameters: COMMIT_FILES_SCHEMA as unknown as AnyAgentTool["parameters"],
+        "Requires a matching, confirmed Step 8 interview. Validate through the deterministic quality gate and freshness audit, increment revision in openKeyedStoreV2, and rebuild the 5 workspace persona files (preserving existing IDENTITY.md Avatar).",
+      parameters: COMMIT_FILES_SCHEMA,
       async execute(_callId, params) {
         return handleCommit(true, params);
       },

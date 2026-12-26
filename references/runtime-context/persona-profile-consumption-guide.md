@@ -32,7 +32,7 @@
 - 不要把 `Scene Anchors` 中的可复用场景误当成已经发生过的历史
 - 完整的 5 字段用户接收偏好（`Support reception mode`）在 `USER.md` 中维护；`PERSONA_PROFILE.md` 的 `## Soul` 仅允许可选承载供下游直接消费的 `closeness_preference`（`reserved | respectful | proactive`）
 - 用户 MBTI、用户职业栈、用户侧配对推导结论都不属于 persona 稳定事实；不要把这些内容反写进 `PERSONA_PROFILE.md`
-- 若维护者在 `SOUL.md`、`MEMORY.md`、`IDENTITY.md`、`USER.md` 中改写了稳定 persona 事实，必须同步回写 `PERSONA_PROFILE.md`
+- 受管工作区的 `PERSONA_PROFILE.md` 是插件导出的快照。稳定事实变更必须遵循 `references/protocols/persona-update.md`，禁止直接回写受管文件。仅在确认独立且未受管时按独立 Skill 协议定点更新
 - 纯运行时话术、关系过程更新或纯用户侧信息更新，不应反向污染 `PERSONA_PROFILE.md`
 
 ## 3. 一级结构约定

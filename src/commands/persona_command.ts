@@ -1,60 +1,12 @@
 import type { OpenClawPluginApi, PluginCommandContext, PluginCommandResult } from "openclaw/plugin-sdk/core";
-import type { InterviewStateManager } from "../interview/interview_state";
+import { getPersonaCapabilities } from "../contracts/capabilities";
+import { resolveInterviewStart, type InterviewStateManager } from "../interview/interview_state";
 import { PERSONA_PLUGIN_ID, PERSONA_PLUGIN_VERSION } from "../plugin_metadata";
-import {
-  inspectWorkspaceFiles,
-  listExistingWorkspaceTargets,
-} from "../profile/workspace_files";
-import { getPersonaCapabilities } from "../rpc/gateway_methods";
+import { buildPersonaDoctorReport } from "../runtime/persona_doctor";
 import type { PersonaLifecycleService } from "../runtime/persona_lifecycle_service";
 import { resolveAgentId, resolveWorkspaceDir } from "../runtime/workspace_resolver";
 
-export async function buildPersonaDoctorReport(params: {
-  workspaceDir: string;
-  agentId: string;
-  lifecycleService: PersonaLifecycleService;
-}): Promise<Record<string, unknown>> {
-  const record = await params.lifecycleService.getRecord(params.workspaceDir, params.agentId);
-  const files = inspectWorkspaceFiles(params.workspaceDir);
-  const profileFile = files.find((f) => f.path === "persona/PERSONA_PROFILE.md");
-  const issues: string[] = [];
-
-  if (!record?.managed) {
-    issues.push(
-      profileFile?.exists
-        ? "Unmanaged workspace profile detected; run /persona adopt --dry-run then /persona adopt (or /persona adopt --sync) to safely upgrade existing persona/PERSONA_PROFILE.md into v2 managed state without losing settings, or run /persona init --rebuild to start fresh."
-        : "No managed persona profile found; run /persona init or request persona initialization.",
-    );
-  } else {
-    if (!profileFile?.exists) {
-      issues.push("persona/PERSONA_PROFILE.md is missing on disk; run /persona export --sync to re-export.");
-    }
-    if (record.projection_recovery.last_projection_error) {
-      issues.push(`Last projection sync error: ${record.projection_recovery.last_projection_error}`);
-    }
-    if (record.projection_recovery.profile_synced_revision < record.revision) {
-      issues.push(
-        `persona/PERSONA_PROFILE.md projection revision (${record.projection_recovery.profile_synced_revision}) trails authoritative revision (${record.revision}); run /persona export --sync.`,
-      );
-    }
-  }
-
-  return {
-    plugin: PERSONA_PLUGIN_ID,
-    version: PERSONA_PLUGIN_VERSION,
-    healthy: Boolean(record?.managed) && issues.length === 0,
-    managed: Boolean(record?.managed),
-    revision: record?.revision ?? 0,
-    updated_at: record?.updated_at ?? null,
-    pending_receipts: record ? Object.keys(record.pending_receipts).length : 0,
-    projection_recovery: record?.projection_recovery ?? null,
-    workspace_files: files,
-    notes: [
-      "MEMORY.md, USER.md, SOUL.md, and IDENTITY.md (Avatar/third-party fields) are unlocked for normal OpenClaw & Stella-Selfie evolution and never trigger external_profile_mutation.",
-    ],
-    issues,
-  };
-}
+export { buildPersonaDoctorReport };
 
 function createPersonaCommandHandler(deps: {
   api: OpenClawPluginApi;
@@ -74,6 +26,7 @@ function createPersonaCommandHandler(deps: {
     });
     const agentId = resolveAgentId({ agentId: ctx.agentId, sessionKey: ctx.sessionKey });
     const sessionKey = ctx.sessionKey || `agent:${agentId}:main`;
+    const workspaceKey = deps.lifecycleService.scopeKey(workspaceDir, agentId);
 
     if (subcommand === "status") {
       const [record, interview] = await Promise.all([
@@ -94,7 +47,7 @@ function createPersonaCommandHandler(deps: {
             mbti: record?.contract.rich?.mbti ?? null,
             occupation_style: record?.contract.identity.occupation_style ?? null,
             last_evolutions: record?.last_evolutions ?? {},
-            active_interview: interview?.active
+            active_interview: interview?.active && interview.workspace_key === workspaceKey
               ? { mode: interview.mode, step: interview.step, language: interview.interview_language }
               : null,
             capabilities: getPersonaCapabilities(),
@@ -110,21 +63,36 @@ function createPersonaCommandHandler(deps: {
         workspaceDir,
         agentId,
         lifecycleService: deps.lifecycleService,
+        interviewManager: deps.interviewManager,
+        sessionKey,
       });
       return { text: JSON.stringify(report, null, 2) };
     }
 
+    if (subcommand === "recover") {
+      const { response, completedInterview } = await deps.lifecycleService.recover(workspaceDir, agentId);
+      if (completedInterview) {
+        try {
+          await deps.interviewManager.clearSession(completedInterview.session_key, completedInterview.id);
+        } catch {
+          response.interview_cleanup_warning = "Interview cleanup failed. Cancel the completed interview.";
+        }
+      }
+      return { text: JSON.stringify(response, null, 2) };
+    }
+
     if (subcommand === "init") {
-      const existingTargets = listExistingWorkspaceTargets(workspaceDir);
-      const mode = flags.has("--rebuild") || existingTargets.length > 0 ? "rebuild" : "init";
+      const { mode, existingTargets } = resolveInterviewStart(workspaceDir, flags.has("--rebuild") ? "rebuild" : "init");
       const language = flags.has("--en") ? "en" : "zh";
-      const state = await deps.interviewManager.startSession({
-        sessionKey,
+      const result = await deps.interviewManager.advance(sessionKey, {
+        action: "start",
+        workspaceKey,
         mode,
         language,
         existingTargets,
       });
-      if (state.step === 0) {
+      if (!result.ok || !result.state) return { text: result.message };
+      if (result.state.step === 0) {
         return {
           text:
             language === "en"
@@ -162,7 +130,7 @@ function createPersonaCommandHandler(deps: {
               {
                 ok: false,
                 reason: synced.reason,
-                hint: "Run /persona init to initialize a managed persona contract.",
+                hint: synced.reason === "managed_profile_required" ? "Run /persona init." : "Check /persona doctor and run /persona recover.",
               },
               null,
               2,
@@ -214,7 +182,7 @@ function createPersonaCommandHandler(deps: {
     }
 
     return {
-      text: "Usage: /persona [status | doctor | init [--rebuild] [--en] | adopt [--dry-run] [--sync] | export [--sync]]",
+      text: "Usage: /persona [status | doctor | recover | init [--rebuild] [--en] | adopt [--dry-run] [--sync] | export [--sync]]",
     };
   };
 }
@@ -225,11 +193,19 @@ export function registerPersonaCommand(deps: {
   interviewManager: InterviewStateManager;
 }): void {
   if (typeof deps.api.registerCommand !== "function") return;
+  const handler = createPersonaCommandHandler(deps);
   deps.api.registerCommand({
     name: "persona",
     description:
-      "Zero-LLM persona lifecycle command: inspect status, run doctor, start phased init, adopt legacy profile, or export PersonaContractV1.",
+      "Inspect persona status, run doctor, recover pending files, start an interview, adopt a legacy profile or export PersonaContractV1.",
     acceptsArgs: true,
-    handler: createPersonaCommandHandler(deps),
+    async handler(ctx) {
+      try {
+        return await handler(ctx);
+      } catch (error) {
+        deps.api.logger?.warn?.(`Persona command failed: ${String(error)}`);
+        return { text: JSON.stringify({ ok: false, code: "persona_command_failed", hint: "Check /persona doctor and the Gateway logs." }) };
+      }
+    },
   });
 }

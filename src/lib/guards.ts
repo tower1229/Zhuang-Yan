@@ -7,13 +7,9 @@ export function readOptionalString(value: unknown): string | undefined {
 }
 
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const text = (fenced?.[1] ?? raw).trim();
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) return null;
+  const fenced = raw.trim().match(/^```(?:json)?\s*([\s\S]*?)```$/i);
   try {
-    const parsed = JSON.parse(text.slice(start, end + 1));
+    const parsed: unknown = JSON.parse(fenced?.[1] ?? raw);
     return isPlainRecord(parsed) ? parsed : null;
   } catch {
     return null;

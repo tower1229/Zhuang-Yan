@@ -1,10 +1,10 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { validatePersonaPatchV1 } from "../contracts/patch_validator";
 import { isPlainRecord, readOptionalString } from "../lib/guards";
+import { PERSONA_AFTER_TOOL_CALL_PROTOCOL } from "../plugin_metadata";
 import type { PersonaLifecycleService } from "./persona_lifecycle_service";
-import { resolveAgentId, resolveWorkspaceDir } from "./workspace_resolver";
+import { resolveAgentId, resolveBoundWorkspace } from "./workspace_resolver";
 
-export const PERSONA_AFTER_TOOL_CALL_PROTOCOL = "after_tool_call_v2" as const;
+export { PERSONA_AFTER_TOOL_CALL_PROTOCOL };
 export const TIMELINE_TRANSITION_TOOL_NAME = "timeline_transition" as const;
 
 export interface AfterToolCallPersonaEffect {
@@ -31,7 +31,7 @@ export interface AfterToolCallContextLike {
 export type AfterToolCallHandleResult =
   | { status: "skipped"; reason: string }
   | { status: "rejected"; reason: string }
-  | { status: "committed"; idempotent: boolean; revision: number; synced_files: string[] };
+  | { status: "committed"; idempotent: boolean; revision: number; current_revision: number; synced_files: string[]; projection_warning?: string };
 
 function extractResultPayload(result: unknown): Record<string, unknown> | null {
   if (!isPlainRecord(result)) return null;
@@ -72,26 +72,22 @@ function extractPersonaEffectFromToolResult(
   const transitionEventId = readOptionalString(effect.transition_event_id);
   const patchDigest = readOptionalString(effect.patch_digest);
   if (!transitionEventId || !patchDigest) return null;
+  const workspace = readOptionalString(effect.workspace_dir);
+  const agent = readOptionalString(effect.agent_id);
+  if ((effect.workspace_dir !== undefined && !workspace) ||
+      (effect.agent_id !== undefined && !agent)) return null;
 
   return {
     protocol: PERSONA_AFTER_TOOL_CALL_PROTOCOL,
     transition_event_id: transitionEventId,
     patch: effect.patch,
     patch_digest: patchDigest,
-    workspace_dir: readOptionalString(effect.workspace_dir),
-    agent_id: readOptionalString(effect.agent_id),
+    workspace_dir: workspace,
+    agent_id: agent,
   };
 }
 
-/**
- * Handles OpenClaw `after_tool_call` events emitted by Her (`timeline_transition`)
- * across all 6 closed persona evolution domains (`relocation`, `career_change`,
- * `durable_rhythm_change`, `appearance_style_shift`, `living_environment_change`,
- * `durable_habit_change`).
- * Uses single-CAS `applyDirectEffectAndSync` inside the per-workspace queue:
- * zero orphan receipts, zero TOCTOU window, silent skip on unmanaged workspaces,
- * and warn-only degradation on errors so the main agent turn is never disrupted.
- */
+/** Bind the timeline event to the host's agent. The store validates the patch and digest before CAS. */
 export async function handleTimelineAfterToolCall(deps: {
   api: OpenClawPluginApi;
   lifecycleService: PersonaLifecycleService;
@@ -101,6 +97,9 @@ export async function handleTimelineAfterToolCall(deps: {
   const { api, lifecycleService, event, ctx } = deps;
 
   try {
+    if (event.toolName !== TIMELINE_TRANSITION_TOOL_NAME) {
+      return { status: "skipped", reason: "unrelated_tool" };
+    }
     if (event.error) {
       return { status: "skipped", reason: "tool_error" };
     }
@@ -110,30 +109,11 @@ export async function handleTimelineAfterToolCall(deps: {
       return { status: "skipped", reason: "no_persona_effect" };
     }
 
-    const validation = validatePersonaPatchV1(effect.patch);
-    if (!validation.ok) {
-      api.logger?.warn?.(
-        `persona after_tool_call rejected invalid patch (${effect.transition_event_id}): ${validation.reason}`,
-      );
-      return { status: "rejected", reason: validation.reason };
+    const agentId = resolveAgentId(ctx);
+    if (effect.agent_id && effect.agent_id !== agentId) {
+      return { status: "rejected", reason: "agent_mismatch" };
     }
-
-    if (validation.digest !== effect.patch_digest) {
-      api.logger?.warn?.(
-        `persona after_tool_call rejected patch_digest mismatch (${effect.transition_event_id}): expected ${validation.digest}, got ${effect.patch_digest}`,
-      );
-      return { status: "rejected", reason: "patch_digest_mismatch" };
-    }
-
-    const agentId = resolveAgentId({
-      agentId: ctx?.agentId || effect.agent_id,
-      sessionKey: ctx?.sessionKey,
-    });
-    const workspaceDir = resolveWorkspaceDir(api, {
-      workspaceDir: effect.workspace_dir,
-      agentId,
-      sessionKey: ctx?.sessionKey,
-    });
+    const workspaceDir = resolveBoundWorkspace(api, agentId, effect.workspace_dir);
 
     const res = await lifecycleService.applyDirectEffectAndSync({
       workspaceDir,
@@ -143,14 +123,13 @@ export async function handleTimelineAfterToolCall(deps: {
       patchDigest: effect.patch_digest,
     });
 
-    if (res.status === "unavailable") {
+    if (res.status === "unavailable" && res.reason === "managed_profile_required") {
       return { status: "skipped", reason: "unmanaged_workspace" };
     }
 
     if (res.status !== "committed") {
-      api.logger?.warn?.(
-        `persona after_tool_call rejected (${effect.transition_event_id}): ${res.reason}`,
-      );
+      const detail = res.reason === "patch_digest_mismatch" ? "patch_digest mismatch" : res.reason;
+      api.logger?.warn?.(`persona after_tool_call rejected (${effect.transition_event_id}): ${detail}`);
       return { status: "rejected", reason: res.reason };
     }
 
@@ -158,7 +137,9 @@ export async function handleTimelineAfterToolCall(deps: {
       status: "committed",
       idempotent: res.idempotent,
       revision: res.revision,
+      current_revision: res.current_revision,
       synced_files: res.synced_files,
+      ...(res.projection_warning ? { projection_warning: res.projection_warning } : {}),
     };
   } catch (error) {
     api.logger?.warn?.(

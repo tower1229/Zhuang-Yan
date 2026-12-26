@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { commitInput, completeInterview } from "../../tests/helpers/interview.mjs";
+import { buildValidDraftFiles } from "../../tests/helpers/persona-draft-fixture.mjs";
+import { pluginConfig, pluginId } from "./host_config.mjs";
+
+async function hostExport(dist, prefixes, name) {
+  const prefixList = Array.isArray(prefixes) ? prefixes : [prefixes];
+  const files = fs
+    .readdirSync(dist)
+    .filter((n) => prefixList.some((p) => n.startsWith(p)) && /\.(?:mjs|js)$/.test(n));
+  for (const file of files) {
+    const source = fs.readFileSync(path.join(dist, file), "utf8");
+    if (!source.includes(name)) continue;
+    const alias =
+      source.match(new RegExp(`\\b${name} as ([\\w$]+)`))?.[1] ||
+      source.match(new RegExp(`([\\w$]+) as ${name}\\b`))?.[1];
+    const mod = await import(pathToFileURL(path.join(dist, file)).href);
+    const resolved = mod[name] || (alias ? mod[alias] : undefined);
+    if (typeof resolved === "function") return resolved;
+  }
+  throw new Error(`Required OpenClaw host export missing: ${name}`);
+}
+
+export async function runHostProbe(hostRoot, pluginRoot, workspaceDir) {
+  const dist = path.join(hostRoot, "dist");
+  const config = pluginConfig(workspaceDir, pluginRoot);
+  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config, null, 2), "utf8");
+
+  const load = await hostExport(dist, "loader-", "loadOpenClawPlugins");
+  const resolveTools = await hostExport(
+    dist,
+    ["tools-", "plugin-tools-", "resolve-"],
+    "resolvePluginTools",
+  );
+
+  const registry = await load({ config, workspaceDir, cache: false });
+  const plugin = registry.plugins.find((p) => p.id === pluginId);
+  assert.equal(plugin?.status, "loaded", JSON.stringify({ plugin, diagnostics: registry.diagnostics }));
+
+  const hooks = registry.typedHooks.filter((h) => h.pluginId === pluginId);
+  const hookNames = hooks.map((h) => h.hookName);
+  assert.ok(hookNames.includes("before_tool_call"), `Missing before_tool_call hook: ${JSON.stringify(hookNames)}`);
+  assert.ok(hookNames.includes("after_tool_call"), `Missing after_tool_call hook: ${JSON.stringify(hookNames)}`);
+  assert.ok(hookNames.includes("before_prompt_build"), `Missing before_prompt_build hook: ${JSON.stringify(hookNames)}`);
+
+  // Verify /persona command registered & works zero-LLM
+  const personaCmdEntry = (registry.commands ?? []).find(
+    (c) => (c.command?.name ?? c.name) === "persona",
+  );
+  assert.ok(personaCmdEntry, `Missing /persona command registration in host registry`);
+  const personaCmdHandler = personaCmdEntry.command?.handler ?? personaCmdEntry.handler;
+  const cmdBefore = JSON.parse(
+    (await personaCmdHandler({ args: "status", commandBody: "/persona status", agentId: "main", sessionKey: "agent:main:probe", config })).text,
+  );
+  assert.equal(cmdBefore.managed, false);
+
+  // Verify before_prompt_build returns undefined on casual chat (zero overhead)
+  const promptHook = hooks.find((h) => h.hookName === "before_prompt_build");
+  const casualRes = await promptHook.handler(
+    { prompt: "今天天气不错", messages: [] },
+    { workspaceDir, agentId: "main", sessionKey: "agent:main:probe" },
+  );
+  assert.equal(casualRes, undefined);
+
+  const tools = await resolveTools({
+    context: { config, workspaceDir, agentId: "main", sessionKey: "agent:main:main", sandboxed: false },
+    runtimeRegistry: registry,
+    existingToolNames: new Set(),
+    toolAllowlist: [pluginId],
+  });
+  for (const name of [
+    "persona_lifecycle_status",
+    "persona_lifecycle_doctor",
+    "persona_interview_advance",
+    "persona_commit_initialization",
+    "persona_rebuild_managed_profile",
+  ]) {
+    assert.ok(tools.some((t) => t.name === name), `Missing tool ${name}`);
+  }
+
+  // Seed initial managed persona into real openKeyedStoreV2 SQLite DB + 5 workspace files (revision 1)
+  const files = buildValidDraftFiles();
+  const commitTool = tools.find((t) => t.name === "persona_commit_initialization");
+  await completeInterview(tools);
+  const initRaw = await commitTool.execute("integration-init-1", commitInput(files));
+  const initRes = initRaw.details ?? JSON.parse(initRaw.content[0].text);
+  assert.equal(initRes.ok, true, JSON.stringify(initRes));
+  assert.equal(initRes.revision, 1);
+  assert.equal(initRes.lifecycle_event?.protocol, "persona_lifecycle_v2");
+  assert.equal(initRes.lifecycle_event?.action, "initialized");
+  assert.equal("avatar_missing" in initRes.lifecycle_event, false);
+  assert.equal("avatar_prompt_seed" in initRes.lifecycle_event, false);
+  assert.doesNotMatch(fs.readFileSync(path.join(workspaceDir, "IDENTITY.md"), "utf8"), /Avatar:/);
+
+  // Verify real after_tool_call hook (Her timeline_transition -> after_tool_call_v2 -> revision 2 + idempotent retry)
+  const { computePatchDigest } = createRequire(import.meta.url)(
+    path.join(pluginRoot, "dist", "src", "contracts", "patch_validator.js"),
+  );
+  const afterToolCallHook = hooks.find((hook) => hook.hookName === "after_tool_call");
+  async function evolve(name, patch) {
+    const eventId = `int-atc-${name}-1`;
+    const digest = computePatchDigest(patch);
+    const payload = {
+      ok: true,
+      trace_id: `tlt-int-${name}-1`,
+      transition: {
+        event_id: eventId,
+        requires_persona_update: true,
+        persona_patch: patch,
+        persona_patch_digest: digest,
+        persona_effect: {
+          protocol: "after_tool_call_v2", transition_event_id: eventId,
+          patch, patch_digest: digest, workspace_dir: workspaceDir, agent_id: "main",
+        },
+      },
+    };
+    await afterToolCallHook.handler({
+      toolName: "timeline_transition",
+      result: { content: [{ type: "text", text: JSON.stringify(payload) }], details: payload },
+    }, { agentId: "main", sessionKey: "agent:main:probe" });
+  }
+
+  const rhythmPatch = {
+    type: "durable_rhythm_change",
+    windows: {
+      sleep: { start: "01:30", end: "09:30" },
+      work_or_study: [{ start: "10:30", end: "18:00" }],
+    },
+  };
+  await evolve("rhythm", rhythmPatch);
+  await evolve("rhythm", rhythmPatch); // Duplicate delivery must not increment the revision.
+  const appearancePatch = {
+    type: "appearance_style_shift",
+    default_home_style: "浅米色针织家居服",
+    aesthetic_bias: "暖阳自然胶片感",
+    style_constraints_add: ["偏爱温暖自然光线"],
+  };
+  await evolve("appearance", appearancePatch);
+  const envPatch = {
+    type: "living_environment_change",
+    base_environment: "西湖边带阳台的阁楼画室",
+    common_zones_add: ["阳台阳光角"],
+    plausible_locations_add: ["运河独立书店"],
+  };
+  await evolve("env", envPatch);
+  const habitPatch = {
+    type: "durable_habit_change",
+    long_term_habits_add: ["每晚睡前写三句观察日记"],
+    plausible_activities_add: ["在阳台整理水彩颜料"],
+  };
+  await evolve("habit", habitPatch);
+
+  const cmdAfter = JSON.parse(
+    (await personaCmdHandler({ args: "doctor", commandBody: "/persona doctor", agentId: "main", sessionKey: "agent:main:probe", config })).text,
+  );
+  assert.equal(cmdAfter.healthy, true, JSON.stringify(cmdAfter));
+  assert.equal(cmdAfter.revision, 5);
+  const secondaryDir = config.agents.entries.secondary.workspace;
+  const secondaryProfile = path.join(secondaryDir, "persona", "PERSONA_PROFILE.md");
+  fs.mkdirSync(path.dirname(secondaryProfile), { recursive: true });
+  fs.writeFileSync(secondaryProfile, buildValidDraftFiles({ displayName: "Mira" })["persona/PERSONA_PROFILE.md"]);
+  const secondary = { sessionKey: "agent:secondary:probe" };
+  const adopted = JSON.parse((await personaCmdHandler({
+    ...secondary, args: "adopt", commandBody: "/persona adopt", config,
+  })).text);
+  assert.equal(adopted.ok, true, JSON.stringify(adopted));
+  assert.equal(adopted.contract.rich.display_name, "Mira");
+  const primaryPath = path.join(workspaceDir, "persona", "PERSONA_PROFILE.md");
+  const mainBefore = fs.readFileSync(primaryPath, "utf8");
+  for (let i = 0; i <= 200; i++) {
+    const patch = { type: "career_change", occupation_style: "secondary-role-" + i };
+    const effect = {
+      protocol: "after_tool_call_v2", agent_id: "secondary", workspace_dir: secondaryDir,
+      transition_event_id: "secondary-" + i, patch, patch_digest: computePatchDigest(patch),
+    };
+    await afterToolCallHook.handler({
+      toolName: "timeline_transition",
+      result: { details: { ok: true, transition: { persona_effect: effect } } },
+    }, secondary);
+  }
+  assert.match(fs.readFileSync(secondaryProfile, "utf8"), /revision: 202/);
+  assert.equal(fs.readFileSync(primaryPath, "utf8"), mainBefore);
+  console.log("[integration] Layer 1 host probe + /persona command + before_prompt_build + after_tool_call_v2 (4 domains) passed (revision 5).");
+}
