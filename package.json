@@ -1,8 +1,7 @@
 {
   "name": "persona-skill",
-  "description": "Initialize an OpenClaw persona through an MBTI-guided interview and write SOUL.md, MEMORY.md, IDENTITY.md, USER.md, and persona/PERSONA_PROFILE.md.",
-  "version": "1.2.3",
-  "private": true,
+  "description": "OpenClaw >=2026.12.21 persona lifecycle plugin and skill: MBTI-guided initialization, rebuild, authoritative PersonaContractV1 (openKeyedStoreV2), native after_tool_call evolution, Gateway RPCs, and deterministic quality gates.",
+  "version": "2.0.0",
   "author": "tower1229",
   "license": "MIT-0",
   "homepage": "https://github.com/tower1229/Zhuang-Yan#readme",
@@ -16,19 +15,64 @@
   "keywords": [
     "openclaw",
     "clawhub",
+    "plugin",
     "skill",
     "persona",
     "mbti"
   ],
   "engines": {
-    "node": ">=18.18"
+    "node": ">=24.0.0"
   },
+  "main": "dist/index.js",
   "scripts": {
-    "test": "node --test \"tests/*.mjs\"",
-    "smoke:persona": "node ./scripts/smoke-persona-openclaw.mjs",
-    "smoke:persona:runtime": "node ./scripts/smoke-persona-openclaw.mjs --with-runtime-probes",
-    "publish:clawhub": "node ./scripts/release-clawhub.mjs",
-    "sync:local-openclaw": "node ./scripts/sync-local-openclaw.mjs",
-    "sync:wsl": "node ./scripts/sync-wsl.mjs"
+    "prebuild": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test \"tests/*.test.mjs\"",
+    "test:unit": "npm run build && node --test \"tests/*.test.mjs\"",
+    "test:integration": "npm run build && node ./scripts/run-openclaw-integration.mjs",
+    "verify": "npm run typecheck && npm run build && npm run test:unit",
+    "pack:plugin": "npm pack"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "openclaw": ">=2026.12.21"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "openclaw": "2026.12.21",
+    "typescript": "^6.0.2"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "references",
+    "scripts/mbti-lookup.js",
+    "scripts/package.json",
+    "SKILL.md",
+    "openclaw.plugin.json",
+    "LICENSE",
+    "README.md",
+    "README_ZH.md"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.12.21"
+    },
+    "install": {
+      "minHostVersion": ">=2026.12.21"
+    },
+    "build": {
+      "openclawVersion": "2026.12.21"
+    }
   }
 }

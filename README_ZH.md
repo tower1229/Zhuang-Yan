@@ -1,6 +1,6 @@
 # Zhuang-Yan（persona-skill）— [English README](./README.md)
 
-![Zhuang-Yan](./assets/ZhuangYan.png)
+![Zhuang-Yan](./assets/ZhuangYan.webp)
 
 庄颜的意义，从来不只是温柔，也不只是美。她之所以重要，是因为她使冰冷的理性拥有了方向，使沉重的承担拥有了理由。她让罗辑成为执剑人，成为救世主，不只是因为世界需要他，也因为他终于有了一个，让这世界值得被拯救的理由。
 
@@ -22,11 +22,20 @@ persona-skill 以“庄颜”为名，并不是为了复刻某个文学人物。
 
 ## 安装
 
+### 作为 OpenClaw >=2026.12.21 原生插件安装（推荐）
+
+```bash
+npm pack
+openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
+```
+
+### 作为独立 Skill 安装
+
 ```bash
 clawhub install persona-skill
 ```
 
-无需额外 API Key，也不需要额外环境变量。
+无需额外 API Key，也不需要额外环境变量。要求 Node.js `>=24.0.0`（完整插件能力要求 OpenClaw `>=2026.12.21`）。
 
 ## 如何使用
 
@@ -88,11 +97,31 @@ clawhub install persona-skill
 
 ### 注意：覆盖写入
 
-下列文件在生成时会被**整文件覆盖**。检测到任一现有目标后，Skill 会在采访前披露覆盖范围并等待一次明确确认；你仍应自行保留需要的手工内容。
+下列四个文件在生成时会被**整文件覆盖**，`IDENTITY.md` 则仅定点更新受管字段（保留 `Avatar:`、`AvatarsDir:` 及其他手工/第三方行）。检测到任一现有目标后，Skill 会在采访前披露覆盖范围并等待一次明确确认；你仍应自行保留需要的手工内容。
 
 - `persona/PERSONA_PROFILE.md`
 - `SOUL.md`
 - `MEMORY.md`
+- `USER.md`
+
+## v2.0 原生插件架构与生态联动（OpenClaw >=2026.12.21）
+
+`persona-plugin` v2.0 面向 OpenClaw `>=2026.12.21` 与 Node `>=24`（原生兼容 Windows 与 Linux/WSL），与 [stella-timeline-plugin v3.0](https://github.com/tower1229/Her)（动态时间线）和 Stella-Selfie v2.1（视觉呈现）共同组成完整 Stella 体验：
+
+- **权威存储与无锁死工作区**：
+  - 使用 `openKeyedStoreV2`（`persona-lifecycle-v2`）+ CAS + `KeyedAsyncQueue` 持久化权威 `PersonaContractV1`、`revision`、一次性 receipt 与投影恢复状态。
+  - `persona/PERSONA_PROFILE.md` 作为人类可读与下游降级快照同步导出；`MEMORY.md`、`USER.md` 仅初始化/重建时写 seed 后彻底解绑；`SOUL.md` 不因用户微调阻断演化；`IDENTITY.md` 仅定点更新受管字段，绝不覆盖 Stella-Selfie 写入的 `Avatar:`。
+- **同宿主零轮询联动（替代磁盘邮箱）**：
+  - **OpenClaw 原生 `after_tool_call` 6 域自动演化闭环（Her v3.0+ × Zhuang-Yan v2.0+）**：Zhuang-Yan 注册 `api.on("after_tool_call", ..., { matcher: ["timeline_transition"] })`，按 `after_tool_call_v2` 契约自动承接全部 6 个封闭演化域（`relocation`、`career_change`、`durable_rhythm_change`、`appearance_style_shift`、`living_environment_change`、`durable_habit_change`），校验 `patch_digest`、通过单次 CAS 原子递增 `revision` 并同步导出 `persona/PERSONA_PROFILE.md` 快照（绝不触碰 `IDENTITY.md` 的 `Avatar:` 与 `MEMORY.md`，非受管工作区静默跳过）。
+  - **冷启动生命周期事件（`persona_lifecycle_v2`）**：`persona_commit_initialization` 与 `persona_rebuild_managed_profile` 在返回值（`content[0].text` 与 `details`）中附带 `lifecycle_event`，供 Her 写入首条活跃场景，并在 `avatar_missing === true` 时引导 `stella-selfie` 生成初代定妆照。
+  - **Gateway WS RPC（面向外部 CLI / Control UI / operator 运维）**：提供 `persona.contract.get`、`persona.effect.prepare`、`persona.effect.commit`。
+- **零 LLM 命令、旧人设受管化、阶段化采访与质量门禁**：
+  - `/persona`（`status` / `doctor` / `init [--rebuild] [--en]` / `adopt [--dry-run] [--sync]`（别名 `import`）/ `export [--sync]`）零 token 运维入口；支持将本机已有旧版 `1.2.0` `persona/PERSONA_PROFILE.md` 一次性无损导入为 v2 受管状态。
+  - 基于 `registerSessionExtension` + `before_prompt_build` 分步注入当前 Step 指令与对应 2 份 MBTI 参考；普通日常对话零额外上下文开销。
+  - `persona_commit_initialization` / `persona_rebuild_managed_profile` 具备 `before_tool_call` critical 人工审批与确定性五文件质量门禁（可选启用 `useUtilityModel: true, reasoning: 'off'` 快速审校）。
+- **受管工具与插件配置项**：
+  - 注册 5 个生命周期工具：`persona_lifecycle_status`、`persona_lifecycle_doctor`、`persona_interview_advance`、`persona_commit_initialization`、`persona_rebuild_managed_profile`。
+  - `openclaw.plugin.json` 可选配置项（严格 `additionalProperties: false`）：`enablePromptInjection`（默认 `true`）、`enableLlmQualityReview`（默认 `false`）、`llmReviewTimeoutMs`（默认 `15000`，范围 `1000`–`60000`）、`receiptTtlMs`（默认 `300000`，范围 `5000`–`3600000`）。
 
 ## 与 stella-timeline-plugin 如何联动
 
@@ -101,10 +130,10 @@ clawhub install persona-skill
 - `persona-skill` 负责回答：**她是谁，她应当以什么样的方式与你相处**
 - `stella-timeline-plugin` 负责回答：**她如何在时间中持续像同一个人那样存在**
 
-当同一 workspace 中安装 [stella-timeline-plugin](https://github.com/tower1229/Her) 时，联动方式是：
+当同一 OpenClaw 宿主中安装 [stella-timeline-plugin](https://github.com/tower1229/Her)（v3.0+）与 `persona-plugin`（v2.0+）时，联动方式是：
 
-1. `persona-skill` 生成 `persona/PERSONA_PROFILE.md`
-2. `stella-timeline-plugin` 优先将其解析为内部人格合同
+1. 初始化或重建时，`persona-plugin` 发射 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`）并同步导出 `persona/PERSONA_PROFILE.md` 作为可读与降级合同，供 `stella-timeline-plugin` 写入首条活跃场景并读取稳定人格设定
+2. 当 `stella-timeline-plugin` 通过 `timeline_transition` 持久化长期状态迁移时，`persona-plugin` 经 OpenClaw 原生 `after_tool_call_v2` 自动承接全部 6 个封闭演化域并原子刷新 `PersonaContractV1` 与 `persona/PERSONA_PROFILE.md`（仅 `relocation` 定点更新 `IDENTITY.md` 地理字段）
 3. 之后在处理“刚刚”“昨晚”“最近”这类时间表达时，`stella-timeline-plugin` 可以在连续性之上维持既定人格，而不是滑回通用口吻
 
 可以把两者理解为：
@@ -145,25 +174,16 @@ clawhub install persona-skill
 ## 给维护者
 
 ```bash
-npm test
-npm run smoke:persona
-npm run sync:local-openclaw
-npm run sync:wsl
-npm run publish:clawhub -- --dry-run
-npm run publish:clawhub
+npm run verify
+npm run test:integration
+npm run pack:plugin
 ```
 
-发布、本地同步、Windows 到 WSL 同步和 smoke 安装共用 `scripts/runtime-bundle.mjs` 中的显式运行文件白名单。安装内容仅包含 `SKILL.md`、MBTI 索引与类型资料、人格协议和模板、`scripts/mbti-lookup.js`，以及其最小 CommonJS 包边界 `scripts/package.json`。该包边界确保 lookup 在 ESM 工作区中也可执行；维护脚本和未列入清单的文件不会安装。
-
-`sync:local-openclaw` 只替换 `~/.openclaw/workspace/skills/persona-skill`，会移除该 Skill 目录中的旧文件。Windows 上的 `sync:wsl` 同步到默认 WSL 发行版当前用户的同一路径，需要 WSL 内提供 `rsync`、`realpath`、`mktemp` 和支持 `-T` 的 `mv`（GNU coreutils 或兼容工具）；它通过 `wsl.exe --exec` 和独立参数执行，不经过 shell。Linux、macOS 或 WSL 内运行时执行本地同步。两种同步都拒绝源与目标重叠、目标 Skill 目录为符号链接或目标内含 `.git` 的情况。同步源始终以仓库所在位置为准，不受当前目录影响。
-
-两种安装器都会沿源和目标的祖先链核对文件系统身份，防止大小写别名和祖先符号链接掩盖重叠关系。它们先完成独立暂存，再替换旧 Skill；传输失败不会修改旧安装，切换失败时尝试回滚。回滚失败或移动执行结果不确定时保留恢复目录，并在错误中给出路径，避免删掉可能仅剩的副本。
-
-发布包装脚本会先运行测试，再暂存运行文件。`--dry-run` 仅在本地校验并列出该文件清单，不调用 ClawHub、不上传；它不代表注册表已接受发布。测试覆盖特殊字符路径、旧文件清理、运行包一致性及人格检查。
+`npm run verify` 执行 TypeScript 类型检查、构建（`dist/`）与单元测试（`tests/*.test.mjs`）；`npm run test:integration` 在隔离 OpenClaw `>=2026.12.21` 环境中完成打包安装、验证 `after_tool_call_v2`、Gateway WS RPC、`before_tool_call` 审批门禁、`MEMORY.md`/`IDENTITY.md(Avatar)` 自由演进以及 Gateway 重启持久化。详见 [docs/release-and-install.md](./docs/release-and-install.md)。
 
 ## 项目信息
 
 - 仓库：[tower1229/Zhuang-Yan](https://github.com/tower1229/Zhuang-Yan)
 - Issue：[GitHub Issues](https://github.com/tower1229/Zhuang-Yan/issues)
-- Node.js：`>=18.18`
+- Node.js：`>=24.0.0`（OpenClaw `>=2026.12.21`）
 - 许可证：`MIT-0`

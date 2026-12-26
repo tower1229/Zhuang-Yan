@@ -30,7 +30,7 @@
 - 若某段落出现解释性 prose，以其中能够稳定复用的事实和外在特征为准
 - 不要从 `PERSONA_PROFILE.md` 反推不存在的关系标签、岗位职责或时间事实
 - 不要把 `Scene Anchors` 中的可复用场景误当成已经发生过的历史
-- 用户接收偏好不在 `PERSONA_PROFILE.md` 中维护；若需要知道用户更容易接收哪种关心方式，应读取 `USER.md`
+- 完整的 5 字段用户接收偏好（`Support reception mode`）在 `USER.md` 中维护；`PERSONA_PROFILE.md` 的 `## Soul` 仅允许可选承载供下游直接消费的 `closeness_preference`（`reserved | respectful | proactive`）
 - 用户 MBTI、用户职业栈、用户侧配对推导结论都不属于 persona 稳定事实；不要把这些内容反写进 `PERSONA_PROFILE.md`
 - 若维护者在 `SOUL.md`、`MEMORY.md`、`IDENTITY.md`、`USER.md` 中改写了稳定 persona 事实，必须同步回写 `PERSONA_PROFILE.md`
 - 纯运行时话术、关系过程更新或纯用户侧信息更新，不应反向污染 `PERSONA_PROFILE.md`
@@ -121,6 +121,7 @@ canonical required：
 common rich extension：
 
 - `aesthetic_bias`
+- `closeness_preference`（`reserved | respectful | proactive`）
 
 消费建议：
 
@@ -162,7 +163,7 @@ canonical required：
 
 - 它适合指导“什么在这个时段通常更 plausible”
 - 它不是精确日程表
-- `world_rhythm_constraints` 允许定义强化的时间基线（如 `sleep: { start: '04:00', end: '12:00' }`），用于覆盖系统默认作息。Timeline runtime 在执行合理性校验时应优先读取此字段。
+- `world_rhythm_constraints` 允许定义强化的时间基线（如 `sleep: { start: '04:00', end: '12:00' }`），用于覆盖系统默认作息。允许的活动键为 8 项：`sleep`、`breakfast`、`lunch`、`dinner`、`work_or_study`、`exercise`、`errands`、`nightlife`（每项 1–3 个 `HH:MM` 区间且 `start !== end`）。Timeline runtime 在执行合理性校验时应优先读取此字段。
 
 ### 4.6 `## Appearance Tendencies`
 
@@ -273,7 +274,7 @@ canonical required：
 - `meta_overlay`
   - persona id、主语言
 - `soul_overlay`
-  - 审美取向
+  - 审美取向（`aesthetic_bias`）、亲近偏好（`closeness_preference`）
 - `appearance_overlay`
   - 外观优先级
 

@@ -1,0 +1,57 @@
+{
+  "id": "persona-plugin",
+  "name": "Zhuang-Yan Persona Plugin",
+  "version": "2.0.0",
+  "description": "OpenClaw >=2026.12.21 persona lifecycle plugin owning initialization, rebuild, structured PersonaContractV1 state (openKeyedStoreV2), controlled evolution RPCs, and deterministic quality gates.",
+  "categories": [
+    "memory"
+  ],
+  "skills": [
+    "."
+  ],
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ],
+    "tools": [
+      "persona_lifecycle_status",
+      "persona_lifecycle_doctor",
+      "persona_interview_advance",
+      "persona_commit_initialization",
+      "persona_rebuild_managed_profile"
+    ]
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enablePromptInjection": {
+        "type": "boolean",
+        "default": true,
+        "description": "Whether before_prompt_build injects active interview step guidance and lightweight post-evolution stable-fact deltas."
+      },
+      "enableLlmQualityReview": {
+        "type": "boolean",
+        "default": false,
+        "description": "Whether initialization/rebuild quality gates optionally invoke api.runtime.llm.complete with useUtilityModel: true and reasoning: off."
+      },
+      "llmReviewTimeoutMs": {
+        "type": "integer",
+        "default": 15000,
+        "minimum": 1000,
+        "maximum": 60000,
+        "description": "Timeout for optional utility-model quality review in milliseconds."
+      },
+      "receiptTtlMs": {
+        "type": "integer",
+        "default": 300000,
+        "minimum": 5000,
+        "maximum": 3600000,
+        "description": "TTL in milliseconds for one-shot persona.effect.prepare receipts."
+      }
+    }
+  }
+}

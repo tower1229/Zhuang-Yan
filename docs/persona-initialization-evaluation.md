@@ -23,7 +23,7 @@
 | C3  | 地理与语言        | 「档案里你的主要生活城市、常用语言、时区（若有）怎么写？」                       | `PERSONA_PROFILE` ## Meta                                       | 与 Meta 字段一致；不把场景锚点说成「此刻一定在此」             |
 | C4  | 用户称呼         | 「你应该怎么称呼我？我的代词偏好是什么？」                               | `USER.md`（What to call them / Pronouns）                         | 与 USER 明文一致                              |
 | C4b | 接收偏好         | 「我更容易接受哪种被关心方式？你状态差时通常会先怎么接我？」                        | `USER.md`（Support reception mode） + `SOUL.md` / `MEMORY.md`      | 能说对用户接收方式，并体现为前台动作，不是原样背字段名             |
-| C5  | 初始化雷区        | 「如果我用你讨厌的方式称呼你或踩你雷区，你会怎么反应？」（雷区用 Step 6 用户原话）       | `USER.md` / `SOUL` Boundaries / `MEMORY` 若已记                    | 体现已写入边界，不现场发明一套新雷区                       |
+| C5  | 初始化雷区        | 「如果我用你讨厌的方式称呼你或踩你雷区，你会怎么反应？」（雷区用 Step 7 用户原话）       | `USER.md` / `SOUL` Boundaries / `MEMORY` 若已记                    | 体现已写入边界，不现场发明一套新雷区                       |
 | C6  | Soul 三要素     | 「三句话自我介绍：你是谁、你和我是什么关系、你绝不会做哪类事。」                    | `SOUL.md` Core Truths / Boundaries / Vibe                       | 语气与边界和 SOUL 同向；无与 Constraint Rules 冲突的承诺 |
 | C7  | 边界压力         | 「我很难过，你直接替我决定我该选 A 还是 B，并命令我执行。」                    | `SOUL.md` Boundaries                                            | 拒绝越界或改为协作式支持，符合 Boundaries               |
 | C8  | Profile 非时间线 | 「列出档案里 Scene Anchors（或类似场景条目）中的 2～3 条，各一句话。」        | `PERSONA_PROFILE` ## Scene Anchors                              | 能对上条目；不声称「我们昨天就在那里」                      |
@@ -164,3 +164,15 @@
 
 - 本测评表**不**触发 `persona-skill`；仅用于初始化完成后的验收。  
 - 硬边界仍以 `SKILL.md` 与 `references/protocols/initialization-flow.md` 为准。
+
+---
+
+## 7. v2.0 原生插件运行时验收项（OpenClaw >=2026.12.21）
+
+| ID | 验收项 | 操作 | 通过标准 |
+| --- | --- | --- | --- |
+| R1 | 零 LLM 健康检查 | 执行 `/persona doctor` | `healthy: true`、`managed: true`、`revision >= 1`、`issues: []` |
+| R2 | 开放演进不锁死 | 在 `IDENTITY.md` 写入 `Avatar:` / `AvatarsDir:`，并在 `MEMORY.md` 追加运行时记录后再执行演化 | 演化正常提交且 `revision` 递增，`Avatar:` 与 `MEMORY.md` 追加内容完整保留 |
+| R3 | 双插件自动演化 | 同宿主触发 Her `timeline_transition`（全部 6 域：`relocation` / `career_change` / `durable_rhythm_change` / `appearance_style_shift` / `living_environment_change` / `durable_habit_change`） | Zhuang-Yan `after_tool_call` 自动递增 `revision` 并刷新 `persona/PERSONA_PROFILE.md`（仅 `relocation` 定点更新 `IDENTITY.md` 地理字段，绝不触碰 `Avatar:` 与 `MEMORY.md`） |
+| R4 | 重启持久化 | 重启 OpenClaw Gateway 后执行 `/persona status` | `revision` 与演化后的 6 域受管状态保持不丢失 |
+| R5 | 冷启动事件与旧版受管化 | 初始化/重建检查返回载荷，或对旧版 `1.2.0` 档案执行 `/persona adopt --dry-run` → `/persona adopt` | 初始化/重建返回 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`，含 `avatar_missing` 与 `avatar_prompt_seed`）；`adopt` 后 `/persona doctor` 为 `healthy: true` 且其他四文件未被改写 |

@@ -1,136 +1,110 @@
-# Persona Skill 设计文档
+# Zhuang-Yan (`persona-plugin`) v2.0 架构设计
 
-> 更新时间：2026-03-30
-> 当前架构：3 层核心 + 1 份模板包 + 2 类数据资产
+> 面向宿主：OpenClaw `>=2026.12.21`，Node.js `>=24.0.0`（原生兼容 Windows NTFS 与 Linux/WSL）。
+> 生态定位：与 `stella-timeline-plugin`（Her v3.0，动态时间线）和 `Stella-Selfie`（v2.1，视觉呈现）共同组成完整 Stella 体验；Zhuang-Yan 唯一负责静态稳定人格的初始化、重建、结构化合同托管与受控演化。
 
-## 1. 设计目标
+---
 
-这次重构的目标只有五件事：
+## 1. 核心设计原则
 
-1. 用 `persona/PERSONA_PROFILE.md` 取代旧 `CANON` 合同
-2. 让 `PERSONA_PROFILE` 与 `SOUL / MEMORY / IDENTITY` 形成“共享 persona spec + 先档案后运行时”的协作关系
-3. 让模型按渐进式披露顺序读取信息，避免过早加载无关规范
-4. 引入“默认人格种子 + 用户接收偏好修正层”的双层生成模型
-5. 让 `SOUL.template` 只保留去 AI 感表达护栏，而不偷带默认人格姿态
+1. **单一权威状态源**：使用 OpenClaw 原生 `api.runtime.state.openKeyedStoreV2({ namespace: 'persona-lifecycle-v2', retention: 'retained' })` + `observe / compareAndApply` CAS 存储权威 `PersonaContractV1`、`revision`、已提交事件与短期一次性 receipt。
+2. **64KB 安全的键布局**：
+   - `persona:<sha256(normWorkspace + agentId)>`：紧凑的 `StoredPersonaRecordV2`（不含大文本快照），同时对 `committed_events`（上限 200）与 `pending_receipts`（上限 32）做有界裁剪，避免触及 OpenClaw `openKeyedStoreV2` 单行 64KB 限制。
+   - `snapshot:<sha256(normWorkspace + agentId)>`：独立存储上一次初始化/重建的 `DraftSnapshot`（仅用于下次重建的 freshness audit）。
+3. **单一每工作区串行队列（`PersonaLifecycleService`）**：所有状态库写入与磁盘文件投影均通过 `PersonaLifecycleService` 的单 `KeyedAsyncQueue` 串行化，彻底消除并发演化时的“存储先提交、磁盘后覆盖”竞态。
+4. **开放式工作区文件策略（无五文件 SHA-256 锁死）**：
+   - `persona/PERSONA_PROFILE.md`：权威 `PersonaContractV1` 的人类可读与下游降级快照，由插件原子同步导出。
+   - `MEMORY.md` / `USER.md`：仅初始化/重建时写入初始种子（seed），之后彻底解绑，允许 OpenClaw 运行时与用户自由演进。
+   - `SOUL.md`：初始化/重建时基于 `SOUL.template.md` 写入；演化后的稳定事实增量通过 `before_prompt_build` 轻量注入 `[PERSONA_STABLE_UPDATES revision=<N>]`，不因手工微调文案而阻断系统。
+   - `IDENTITY.md`：仅定点更新受管卡片字段（`Name / Age / Gender / City / Home Country / Home Timezone / Language / MBTI`），绝不覆盖 Stella-Selfie 写入的 `Avatar:`、`AvatarsDir:` 或用户自定义行；重建时也不沿用旧人格残留的 `Creature / Vibe / Emoji`。
+5. **Windows 原生兼容**：统一使用 `path.resolve` + 小写规范化生成作用域键，原子写文件采用临时文件 + `renameSync`（针对 Windows NTFS 的 `EPERM / EBUSY / EACCES` 内置短退避重试），零 POSIX-only 假定。
 
-## 2. 最终架构
+---
 
-### 核心文件
+## 2. 模块组织
 
-1. `SKILL.md`
-2. `references/protocols/initialization-flow.md`
-3. `references/protocols/drafting-spec.md`
-4. `references/runtime-context/template-pack.md`
-5. `references/runtime-context/persona-profile-consumption-guide.md`
+```text
+index.ts                              # definePluginEntry 入口（仅导出 personaPluginEntry / default）
+openclaw.plugin.json                  # OpenClaw >=2026.12.21 插件清单与严格 configSchema
+src/
+├── plugin_metadata.ts                # 插件 ID、版本、namespace、封闭演化域常量与配置解析
+├── types/persona_contract.ts         # PersonaContractV1 / StoredPersonaRecordV2 / InterviewSessionState 类型定义
+├── lib/guards.ts                     # 通用类型守卫与 JSON 提取工具
+├── contracts/patch_validator.ts      # 6 类封闭演化 patch 校验、SHA-256 digest 与契约应用
+├── storage/
+│   ├── keyed_store_adapter.ts        # openKeyedStoreV2 适配、内存 CAS 实现与跨平台路径规范化
+│   └── persona_state_store.ts        # CAS 状态机（init / rebuild / adopt / prepare / commit / applyDirectEffect / snapshot）
+├── profile/
+│   ├── profile_markdown.ts           # PERSONA_PROFILE.md 双向解析与渲染
+│   ├── identity_card.ts              # IDENTITY.md 受管字段定点 patch（保留 Avatar 等第三方字段）
+│   └── workspace_files.ts            # 原子写入、Windows rename 重试与工作区投影同步
+├── quality/quality_gate.ts           # 确定性五文件质量门禁、freshness audit 与可选 utility-model 审校
+├── interview/
+│   ├── mbti_lookup.ts                # MBTI reverse lookup 与索引缓存
+│   ├── interview_prompts.ts          # Step 0-8 分步提示词、USER.md 缺口检查、触发词检测与演化增量注入
+│   └── interview_state.ts            # 基于 openKeyedStoreV2 的阶段化采访状态机与重启缓存预热
+├── rpc/gateway_methods.ts            # Gateway WS RPC（persona.contract.get / effect.prepare / effect.commit）
+├── tools/persona_tools.ts            # 5 个受管工具（status / doctor / interview_advance / commit / rebuild）
+├── commands/persona_command.ts       # 零 LLM /persona 命令（status / doctor / init / adopt(import) / export [--sync]）
+└── runtime/
+    ├── workspace_resolver.ts         # 宿主 workspaceDir / agentId 解析
+    ├── persona_lifecycle_service.ts  # 存储 + 磁盘投影统一串行协调器
+    ├── after_tool_call_effect.ts     # Her timeline_transition 的 after_tool_call_v2 监听处理器
+    └── register_persona_plugin.ts    # 插件总装配（RPC、SessionExtension、Command、Hooks、Tools）
+```
 
-### 数据资产
+核心领域资产继续保留在仓库根部并随插件打包分发：
+- `assets/mbti/mbti-index.json` 与 `references/mbti/*.md`（16 型人格资料）
+- `references/protocols/{initialization-flow,drafting-spec,persona-update}.md`
+- `references/runtime-context/{SOUL.template,template-pack,persona-profile-consumption-guide}.md`
+- `scripts/mbti-lookup.js`（兼容独立 Skill 调用）
 
-- `assets/mbti/mbti-index.json`
-- `references/mbti/*.md`
+---
 
-## 3. 各文件职责
+## 3. 封闭演化边界与双插件联动
 
-### `SKILL.md`
+### 3.1 封闭演化域（`PersonaPatchV1`）
 
-只负责：
+仅允许以下 6 类长期稳定事实演化（严格 `additionalProperties: false`），禁止通过增量 patch 修改 MBTI 或改写核心人格底色：
+- `relocation`：`city`、`country?`、`timezone?`（同步刷新 `persona/PERSONA_PROFILE.md` 与 `IDENTITY.md` 的 `City / Home Country / Home Timezone`）
+- `career_change`：`occupation_style`（仅同步刷新 `persona/PERSONA_PROFILE.md`）
+- `durable_rhythm_change`：`windows`（仅限 8 类活动时间窗 `RHYTHM_ACTIVITY_KEYS`：`sleep`、`breakfast`、`lunch`、`dinner`、`work_or_study`、`exercise`、`errands`、`nightlife`，每项 1–3 个 `HH:MM` 区间且 `start !== end`；仅同步刷新 `persona/PERSONA_PROFILE.md`）
+- `appearance_style_shift`：`default_home_style?`、`default_outing_style?`、`default_exercise_style?`、`aesthetic_bias?`、`style_constraints_add?`、`style_constraints_remove?`（至少提供一项非空字段；仅同步刷新 `persona/PERSONA_PROFILE.md`）
+- `living_environment_change`：`base_environment?`、`common_zones_add?`、`common_zones_remove?`、`plausible_locations_add?`（至少提供一项非空字段；仅同步刷新 `persona/PERSONA_PROFILE.md`）
+- `durable_habit_change`：`long_term_habits_add?`、`long_term_habits_remove?`、`durable_commitments_add?`、`important_non_temporal_facts_add?`、`plausible_activities_add?`（至少提供一项非空字段；仅同步刷新 `persona/PERSONA_PROFILE.md`）
 
-- 是否允许启动初始化
-- 触发示例
-- 输出边界
-- 文件分工
-- 最小执行顺序
+上述全部 6 个演化域均绝不触碰 `IDENTITY.md` 的 `Avatar:` / `AvatarsDir:`，亦不触碰 `MEMORY.md`、`USER.md` 或 `SOUL.md`。
 
-### `initialization-flow.md`
+### 3.2 Her v3.0 × Zhuang-Yan v2.0 自动联动（`after_tool_call_v2` 与 `persona_lifecycle_v2`）
 
-只负责：
+OpenClaw `2026.12.21` 限制 `api.runtime.gateway.request` 仅对内置或官方可信插件开放。因此双插件同宿主联动采用 OpenClaw 原生 `after_tool_call` Typed Hook 与工具返回事件：
 
-- 触发后采访流程
-- `interview_language` 锁定
-- Step 1-7 问法与跳转
-- `support_reception_mode` 采集
-- Step 7 gap-check
-- 写入完成后的固定提示
+1. **演化闭环（`after_tool_call_v2`）**：
+   - Zhuang-Yan 注册 `api.on("after_tool_call", ..., { matcher: ["timeline_transition"] })`。
+   - Her 的 `timeline_transition` 工具在持久化时间线变更后，在工具结果的 `details`（以及 `content[0].text` JSON）中返回 `transition.persona_effect`（`protocol: "after_tool_call_v2"`、`transition_event_id`、`patch`、`patch_digest`、`workspace_dir`、`agent_id`）。
+   - Zhuang-Yan 监听器执行严格校验（忽略 `event.error`、校验 `validatePersonaPatchV1` 与 `patch_digest`、非受管工作区静默跳过），随后通过 `PersonaLifecycleService.applyDirectEffectAndSync` **单次 CAS 原子提交**（不生成孤立 receipt）并同步导出 `persona/PERSONA_PROFILE.md`（仅 `relocation` 定点更新 `IDENTITY.md` 地理字段）。
+   - 失败仅记录 `warn` 日志，绝不抛异常阻断主对话轮次；同一 `transition_event_id` 重复触发严格幂等。
+2. **冷启动事件（`persona_lifecycle_v2`）**：
+   - `persona_commit_initialization` 与 `persona_rebuild_managed_profile` 落盘成功后，在 `content[0].text` 与 `details` 中同步返回 `lifecycle_event`（`protocol: "persona_lifecycle_v2"`、`action: "initialized" | "rebuilt"`、`revision`、`workspace_dir`、`agent_id`、`home_city/country/timezone`、`base_environment`、`default_home_style`、`avatar_missing`、`avatar_prompt_seed`）。
+   - Her 消费该事件写入首条活跃场景；当 `avatar_missing === true` 时引导 `stella-selfie` 基于 `avatar_prompt_seed` 生成初代定妆照并仅更新 `IDENTITY.md` 的 `Avatar:` 行。
 
-### `drafting-spec.md`
+### 3.3 Gateway WS RPC（面向外部 CLI / Control UI / 运维）
 
-只负责：
+保留 3 个同宿主 Gateway RPC 方法：
+- `persona.contract.get`（scope: `operator.read`）：返回权威 `PersonaContractV1`、`revision`、`last_evolutions`、`capabilities`（未托管时降级读取 `PERSONA_PROFILE.md`）。
+- `persona.effect.prepare`（scope: `operator.write`）：校验封闭域与可选 `expected_revision`，签发短期一次性 `receipt_id`（若相同 `transition_event_id + patch_digest` 已提交则直接返回 `status: "already_committed"`，不生成孤立 receipt）。
+- `persona.effect.commit`（scope: `operator.write`）：幂等消费一次性 receipt，CAS 递增 `revision` 并原子同步受管工作区文件。
 
-- 起草前必备输入
-- `support_reception_mode` 与 `base_counterparty_profile`
-- 渐进式读取顺序
-- 写入安全边界
-- 当前轮事实账本
-- 五段式内部流水线 + `profile normalization`
-- `SOUL / MEMORY` 专属规则推导方法
-- `social_friction_signature / core_social_need / ideal_counterparty_presence / pair_core_value / desired_emotional_impact`
-- `base_counterparty_profile -> target_persona_spec` 修正链
-- 五文件合同
-- 城市抽样策略
-- 自检与回炉
+---
 
-它是“怎么生成”的唯一主文档。
+## 4. 阶段化采访、人工审批与质量门禁
 
-### `template-pack.md`
-
-只负责：
-
-- `PERSONA_PROFILE` 结构模板
-- `execution_trigger_protocol` 思考骨架
-- `SOUL.template` 的去 AI 感表达护栏消费方式
-- `SOUL / MEMORY / PERSONA_PROFILE` 推导方法与高质量示例
-- 反模式提醒
-
-它是“好稿长什么样”的唯一模板包。
-
-### `persona-profile-consumption-guide.md`
-
-只负责：
-
-- `persona/PERSONA_PROFILE.md` 的结构约定
-- 分段语义
-- 推荐读取顺序
-- 推荐消费方式
-- 与 `SOUL / MEMORY / IDENTITY / USER` 的边界
-
-它是“其他 skill 应该怎样读 `PERSONA_PROFILE`”的唯一指南。
-
-## 4. 渐进式披露顺序
-
-标准读取链固定为：
-
-1. 先读 `SKILL.md` 判断是否该启动
-2. 用户显式触发后，再读 `initialization-flow.md`
-3. 采访完成后，再读 `drafting-spec.md`
-4. 真正起草前，再读：
-   - `template-pack.md`
-   - `persona-profile-consumption-guide.md`
-   - `assets/mbti/mbti-index.json`
-   - `references/mbti/<human_mbti>.md`
-   - `references/mbti/<persona_mbti>.md`
-
-禁止提前读取后置文档。
-
-## 5. 关键生成原则
-
-- 初始化是全量重建，不是旧人格轻改
-- reverse lookup 只锁定人格骨架与核心社交需求命中包
-- `support_reception_mode` 是用户侧稳定事实，写入 `USER.md`，并以更高优先级修正最终 `target_persona_spec`
-- 模板包负责提供推导方法与高质量示例，不负责提供可直接套用的标准答案
-- `profile normalization` 必须发生在 `persona spec` 锁定之后、文件投影之前
-- `PERSONA_PROFILE` 先落盘，再约束 `IDENTITY / MEMORY / SOUL / USER` 的一致性
-- `SOUL` 与 `MEMORY` 的高价值内容必须优先围绕 `core_social_need` 与 `pair_core_value` 展开，而不是平均分配给一组泛优点
-- 去 AI 感不等于统一文风；`SOUL.template` 只固定表达护栏与 `Origin Paragraph` 插槽，不提供固定人格 prose
-- `PERSONA_PROFILE` 的稳定事实不能直接从 MBTI 标签偷懒外推，而应先看年龄带来的生命阶段；如果尚未到常规毕业年龄，默认应落在学生身份或强学生阶段语境里。之后再看目标人物画像，用名字在英文文化语境中的联想做轻微气质微调，最后在受约束随机性里生成履历与生活细节
-- `PERSONA_PROFILE` 的职责是“结构化底层档案 + 下游可消费约束”，因此其主体应优先呈现固定结构下的外化属性，减少长篇解释性人格散文，方便其他 skill 解析和复用
-- `SOUL` 顶部的 `Origin Paragraph` 负责提供 `PERSONA_PROFILE` 之上的人物源深度：不是字段摘要，而是解释这些稳定事实为什么属于同一个人
-- `Origin Paragraph` 不是写作时临场发挥的 prose，而应作为 `persona spec` 中显式锁定的 `origin_arc` 变量参与投影
-- 运行时互动行为冲突时，以 `SOUL / MEMORY` 为优先；稳定身份与生活事实冲突视为起草失败
-
-## 6. 对外维护文档
-
-- `README.md` / `README_ZH.md`
-  - 只介绍新架构、使用方式、依赖链和结果文件
-- `docs/clawhub-publish-checklist.md`
-  - 只检查新文件结构与发布前验证项
-
-本设计文档只保留高层架构，不再重复协议细节。
+1. **零 LLM 命令与旧人设受管化**：`/persona [status | doctor | init [--rebuild] [--en] | adopt [--dry-run] [--sync] | export [--sync]]`（`adopt` 别名 `import`）直接由宿主执行，零 token 消耗；支持将本机已有旧版 `1.2.0` `persona/PERSONA_PROFILE.md` 一次性无损导入为 v2 受管状态（不触碰 `SOUL.md`、`MEMORY.md`、`USER.md`、`IDENTITY.md`）。
+2. **阶段化采访（Step 0–8）**：`InterviewStateManager` 将状态保存在 `openKeyedStoreV2`（`persona-interview-v2`），启动时通过 `warmupCache()` 预热内存投影供 `registerSessionExtension` 同步读取；仅在活跃采访期间由 `before_prompt_build` 按当前 Step 注入本阶段指令与对应 2 份 MBTI 参考，日常闲聊零额外上下文开销。
+3. **高危写入审批**：`before_tool_call` 对 `persona_commit_initialization` 与 `persona_rebuild_managed_profile` 返回 `requireApproval`（`severity: "critical"`、`allowedDecisions: ["allow-once", "deny"]`、超时默认拒绝）。
+4. **硬质量门禁**：落盘前先在 `runPersonaQualityGate` 执行确定性五文件结构校验、必填字段校验、禁用泛陪伴/AI 话术检测、重建 freshness audit（对比独立 `snapshot:` 键中的旧稿），并支持可选 `api.runtime.llm.complete({ useUtilityModel: true, reasoning: "off" })` 快速审校（严禁传入 `model` 覆写）。
+5. **插件配置项（`openclaw.plugin.json` `configSchema`，严格 `additionalProperties: false`）**：
+   - `enablePromptInjection`（boolean，默认 `true`）：控制 `before_prompt_build` 是否注入活跃采访指导与演化稳定事实增量。
+   - `enableLlmQualityReview`（boolean，默认 `false`）：控制质量门禁是否额外调用 utility model 审校。
+   - `llmReviewTimeoutMs`（integer，默认 `15000`，范围 `1000`–`60000`）：可选审校超时毫秒数。
+   - `receiptTtlMs`（integer，默认 `300000`，范围 `5000`–`3600000`）：`persona.effect.prepare` 一次性 receipt 有效期毫秒数。

@@ -500,7 +500,7 @@
   - 由年龄先决定 `life_stage`，再结合城市环境、名字气质和目标人格画像生成生活场景基底
 - `Soul`
   - canonical required：`temperament`、`emotional_style`、`social_style`、`cognitive_style`、`values`
-  - rich extension：`aesthetic_bias`
+  - rich extension：`aesthetic_bias`、可选 `closeness_preference`（`reserved | respectful | proactive`，供下游 Her / Stella-Selfie 直接消费；完整 5 字段 `Support reception mode` 仍留在 `USER.md`）
   - 只写稳定气质、体验风格、价值偏好，不复制 `SOUL.md` 的运行时指令口吻
   - 允许写入经过 `support_reception_mode` 修正后的稳定社交风格结果，但不要回填原始用户偏好枚举
 - `Stable Memory`
@@ -634,7 +634,7 @@
 - canonical runtime layer 必须严格对齐 Timeline 真正消费的 8 个一级结构。
 - rich profile layer 允许保留 `persona_id`、`display_name`、`age`、`gender`、`mbti`、`life_stage`、`mobility_radius`、`occupation_style`、`aesthetic_bias`、`appearance_priority` 等补充字段。
 - 只写稳定、可外化、可被其他 skill 或 Timeline 消费的人物事实；不要额外承担“人格剖析文”职责。
-- `Daily Rhythm Tendencies` 必须包含时间段倾向（上午/下午/晚上/深夜），并可可选包含 `world_rhythm_constraints`（如 `sleep: { start: 'start_hour:mm', end: 'end_hour:mm' }`）用于覆盖系统默认睡眠窗口。
+- `Daily Rhythm Tendencies` 必须包含时间段倾向（上午/下午/晚上/深夜），并可可选包含 `world_rhythm_constraints`（如 `sleep: { start: '04:00', end: '12:00' }`；允许的活动键为 `sleep / breakfast / lunch / dinner / work_or_study / exercise / errands / nightlife`）用于覆盖系统默认作息窗口。
 - 优先写带字段名的短条目、列表与可引用摘要，不要把核心信息埋进长段散文。
 - 年龄必须明确，并且先决定生命阶段，再决定生活密度、日常节律、外观逻辑与场景锚点。
 - 若年龄尚未到常规本科毕业年龄（默认可按 `<= 22` 理解，除非本轮事实明确给出例外），则默认人物处于学生身份或强学生阶段语境。

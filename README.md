@@ -1,6 +1,6 @@
 # Zhuang-Yan (persona-skill) — [中文说明](./README_ZH.md)
 
-![Zhuang-Yan](./assets/ZhuangYan.png)
+![Zhuang-Yan](./assets/ZhuangYan.webp)
 
 Zhuang Yan was never only gentleness, or only beauty. She matters because she gives cold reason a direction, and heavy burden a reason to be borne. She makes Luo Ji the Swordholder and the savior—not only because the world needs him, but because he finally has a reason *this* world is worth saving.
 
@@ -21,11 +21,20 @@ It runs only when you **explicitly ask to initialize or rebuild persona**; casua
 
 ## Install
 
+### As an OpenClaw >=2026.12.21 native plugin (recommended)
+
+```bash
+npm pack
+openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
+```
+
+### As a standalone ClawHub skill
+
 ```bash
 clawhub install persona-skill
 ```
 
-No extra API keys and no extra environment variables.
+No extra API keys and no extra environment variables. Requires Node.js `>=24.0.0` (OpenClaw `>=2026.12.21` for native plugin capabilities).
 
 ## How to use
 
@@ -91,11 +100,24 @@ Each plays a different part:
 
 ### Note: full overwrite
 
-These files are **replaced in full** when generated. If any target already exists, the Skill discloses the overwrite scope before the interview and waits for explicit confirmation. Keep your own copy of any manual content you still need.
+These four files are **replaced in full** when generated. `IDENTITY.md` only patches managed fields (preserving `Avatar:`, `AvatarsDir:`, and other manual/third-party lines). If any target already exists, the Skill discloses the overwrite scope before the interview and waits for explicit confirmation. Keep your own copy of any manual content you still need.
 
 - `persona/PERSONA_PROFILE.md`
 - `SOUL.md`
 - `MEMORY.md`
+- `USER.md`
+
+## v2.0 Native Plugin Architecture (OpenClaw >=2026.12.21)
+
+Zhuang-Yan v2.0 ships as a native OpenClaw `>=2026.12.21` plugin (`persona-plugin`) compatible with native Windows and Linux/WSL:
+
+- **Authoritative Storage (`openKeyedStoreV2`) & Unlocked Workspace Files**: Stores authoritative `PersonaContractV1`, `revision`, one-shot receipts, and projection recovery in `openKeyedStoreV2` (`persona-lifecycle-v2`) with CAS + `KeyedAsyncQueue`. `MEMORY.md` and `USER.md` are unlocked after initial seed; `IDENTITY.md` only patches managed fields so Stella-Selfie `Avatar:` edits are preserved.
+- **Zero-Polling Inter-Plugin Integration**:
+  - **Native `after_tool_call` 6-Domain Loop for Her v3.0+ × Zhuang-Yan v2.0+**: Zhuang-Yan listens on `api.on("after_tool_call", ..., { matcher: ["timeline_transition"] })` for `protocol: "after_tool_call_v2"` payloads across all 6 closed evolution domains (`relocation`, `career_change`, `durable_rhythm_change`, `appearance_style_shift`, `living_environment_change`, `durable_habit_change`), verifies `patch_digest`, atomically commits via single-CAS `applyDirectEffectAndSync`, and exports `persona/PERSONA_PROFILE.md` (only updating `IDENTITY.md` location fields on `relocation` without touching `Avatar:` or `MEMORY.md`).
+  - **Cold-Start Lifecycle Event (`persona_lifecycle_v2`)**: `persona_commit_initialization` and `persona_rebuild_managed_profile` emit `lifecycle_event` (`protocol: "persona_lifecycle_v2"`) in both `content[0].text` and `details`, enabling Her to seed the initial scene and guiding `stella-selfie` when `avatar_missing === true`.
+  - **Gateway WS RPCs (Operator / CLI / Control UI)**: Exposes `persona.contract.get`, `persona.effect.prepare`, and `persona.effect.commit`.
+- **Zero-LLM `/persona` Command, Legacy Adoption, Phased Interview & Quality Gate**: Registers `/persona` (`status` / `doctor` / `init [--rebuild] [--en]` / `adopt [--dry-run] [--sync]` (alias `import`) / `export [--sync]`), supports one-time zero-loss adoption of legacy v1.2.0 `persona/PERSONA_PROFILE.md` into v2 managed state, tracks Step 0-8 interview state via `registerSessionExtension` + `before_prompt_build`, enforces `before_tool_call` critical approval, and runs deterministic 5-file quality gates before writing.
+- **Managed Tools & Optional Plugin Config**: Registers 5 lifecycle tools (`persona_lifecycle_status`, `persona_lifecycle_doctor`, `persona_interview_advance`, `persona_commit_initialization`, `persona_rebuild_managed_profile`). Optional `openclaw.plugin.json` config fields (`additionalProperties: false`): `enablePromptInjection` (default `true`), `enableLlmQualityReview` (default `false`), `llmReviewTimeoutMs` (default `15000`, `1000`–`60000`), and `receiptTtlMs` (default `300000`, `5000`–`3600000`).
 
 ## How it works with stella-timeline-plugin
 
@@ -104,10 +126,10 @@ These files are **replaced in full** when generated. If any target already exist
 - `persona-skill` answers: **who she is, and how she should relate to you.**
 - `stella-timeline-plugin` answers: **how she keeps feeling like the same person over time.**
 
-When [stella-timeline-plugin](https://github.com/tower1229/Her) is installed in the same workspace:
+When [stella-timeline-plugin](https://github.com/tower1229/Her) (v3.0+) and `persona-plugin` (v2.0+) are installed in the same OpenClaw host:
 
-1. `persona-skill` writes `persona/PERSONA_PROFILE.md`.
-2. `stella-timeline-plugin` prefers to parse it as the internal persona contract.
+1. On initialization or rebuild, `persona-plugin` emits `lifecycle_event` (`protocol: "persona_lifecycle_v2"`) and exports `persona/PERSONA_PROFILE.md` as the readable/fallback persona contract so `stella-timeline-plugin` can seed the initial active scene and preserve persona continuity.
+2. When `stella-timeline-plugin` commits a long-lived state transition (`timeline_transition`), `persona-plugin` automatically receives the `after_tool_call_v2` payload across all 6 closed evolution domains and atomically updates `PersonaContractV1` and `persona/PERSONA_PROFILE.md` (and `IDENTITY.md` location fields on `relocation`).
 3. When handling phrases like “just now,” “last night,” or “lately,” `stella-timeline-plugin` can preserve the established persona on top of continuity—instead of slipping into a generic voice.
 
 Think of it as:
@@ -148,25 +170,16 @@ That way the model reads only what the current step needs, and avoids loading an
 ## For maintainers
 
 ```bash
-npm test
-npm run smoke:persona
-npm run sync:local-openclaw
-npm run sync:wsl
-npm run publish:clawhub -- --dry-run
-npm run publish:clawhub
+npm run verify
+npm run test:integration
+npm run pack:plugin
 ```
 
-Publishing, local sync, Windows-to-WSL sync, and smoke installation all use the explicit runtime file allowlist in `scripts/runtime-bundle.mjs`. Only `SKILL.md`, the MBTI index and type references, the persona protocols/templates, `scripts/mbti-lookup.js`, and its minimal CommonJS boundary (`scripts/package.json`) are installed. The package boundary keeps lookup executable even inside an ESM workspace. Maintainer scripts and unlisted files are excluded.
-
-`sync:local-openclaw` replaces only `~/.openclaw/workspace/skills/persona-skill`, removing stale files in that skill directory. On Windows, `sync:wsl` targets the default WSL distribution's current user and requires `rsync`, `realpath`, `mktemp`, and `mv -T` (GNU coreutils or compatible utilities) there; it invokes `wsl.exe --exec` with separate arguments and no shell. On Linux, macOS, or inside WSL, it performs a local sync. Both sync commands reject overlapping source/target directories, a symlink as the target skill directory, or a target containing `.git`. Sync sources always resolve from the repository location, regardless of the current directory.
-
-Both installers check filesystem identities along both ancestor chains, so case aliases and ancestor symlinks cannot hide overlapping directories. They complete a separate staged copy before replacing the old skill. Failed transfers leave the old installation intact; failed switches attempt rollback. Failed rollback or uncertain move results preserve the recovery directory and report its path rather than deleting a possible remaining copy.
-
-The publish wrapper runs tests and stages the runtime bundle before publishing. `--dry-run` validates and lists that bundle locally without invoking ClawHub or uploading anything. It is a local packaging check, not registry acceptance. Tests cover special-character paths, stale-file removal, runtime bundle consistency, and persona checks.
+`npm run verify` runs TypeScript typecheck, production build (`dist/`), and unit tests (`tests/*.test.mjs`). `npm run test:integration` packs the plugin tarball, installs it into an isolated OpenClaw `>=2026.12.21` environment with `--accept-capabilities`, and verifies `after_tool_call_v2`, Gateway WS RPCs, `before_tool_call` approval, unlocked `MEMORY.md`/`IDENTITY.md(Avatar)` coexistence, and persistence across Gateway restarts. See [docs/release-and-install.md](./docs/release-and-install.md) for packaging and installation details.
 
 ## Project info
 
 - Repository: [tower1229/Zhuang-Yan](https://github.com/tower1229/Zhuang-Yan)
 - Issues: [GitHub Issues](https://github.com/tower1229/Zhuang-Yan/issues)
-- Node.js: `>=18.18`
+- Node.js: `>=24.0.0` (OpenClaw `>=2026.12.21`)
 - License: `MIT-0`
