@@ -31,7 +31,18 @@
       "enablePromptInjection": {
         "type": "boolean",
         "default": true,
-        "description": "Whether before_prompt_build injects active interview step guidance and lightweight post-evolution stable-fact deltas."
+        "description": "Enable interview guidance, evolution deltas and private interaction preferences."
+      },
+      "enableInteractionPreferences": {
+        "type": "boolean",
+        "default": true,
+        "description": "Automatically apply the initialized preferences in verified owner conversations. Disable to keep interviews and evolution guidance without per-turn preferences."
+      },
+      "ownerDeviceId": {
+        "type": "string",
+        "default": "",
+        "pattern": "^(?:[0-9a-f]{64})?$",
+        "description": "Optional dedicated owner device pin for the main private webchat when OpenClaw omits memoryAudience. Usually leave empty. Never pin a shared device."
       },
       "enableLlmQualityReview": {
         "type": "boolean",

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { commitInput } from "../../tests/helpers/interview.mjs";
-import { buildValidDraftFiles } from "../../tests/helpers/persona-draft-fixture.mjs";
+import { commitInput, completeInterview, withSample } from "../../tests/helpers/interview.mjs";
+import { buildRebuildDraftFiles, buildValidDraftFiles } from "../../tests/helpers/persona-draft-fixture.mjs";
 
 export async function verifyGateway({ port, rpc }, workspaceDir, token) {
   // 4a. WS RPC persona.contract.get
@@ -19,6 +19,10 @@ export async function verifyGateway({ port, rpc }, workspaceDir, token) {
   assert.deepEqual(got1.capabilities.transports, ["after_tool_call", "gateway_rpc"]);
   assert.equal(got1.capabilities.after_tool_call_protocol, "after_tool_call_v2");
   assert.equal(got1.capabilities.allowed_change_types.length, 6);
+  const userPath = path.join(workspaceDir, "USER.md");
+  const initialUser = fs.readFileSync(userPath, "utf8");
+  assert.match(initialUser, /- Support reception mode:\n  - expressiveness: medium/);
+  assert.equal(got1.contract.soul.closeness_preference, "respectful");
 
   for (const [type, field, list] of [
     ["living_environment_change", "common_zones", got1.contract.identity.common_zones],
@@ -55,20 +59,48 @@ export async function verifyGateway({ port, rpc }, workspaceDir, token) {
     assert.equal(status.ok, true);
     break;
   }
+  const interview = {
+    name: "persona_interview_advance",
+    async execute(_, args) {
+      const response = await fetch(toolsUrl, {
+        method: "POST", headers: toolHeaders, signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({ tool: this.name, sessionKey, args }),
+      });
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      return body.result;
+    },
+  };
+  const ready = await completeInterview([interview], {
+    mode: "rebuild", human: "ENTP", name: "Clara", age: 30, closeness: "reserved",
+  });
+  assert.notEqual(ready.sample.home_city, got1.contract.identity.home_city);
+  const files = withSample(buildRebuildDraftFiles(buildValidDraftFiles()), ready);
+  const preflight = await interview.execute("check", { action: "preflight", draft: commitInput(files) });
+  assert.equal(preflight.details.ok, true, JSON.stringify(preflight.details));
   for (const tool of ["persona_commit_initialization", "persona_rebuild_managed_profile"]) {
     const unapprovedTool = await fetch(toolsUrl, {
       method: "POST",
       headers: toolHeaders,
       signal: AbortSignal.timeout(130_000),
-      body: JSON.stringify({ tool, sessionKey, args: commitInput(buildValidDraftFiles()) }),
+      body: JSON.stringify({ tool, sessionKey, args: commitInput(files) }),
     });
     const unapprovedBody = await unapprovedTool.json();
     assert.equal(unapprovedTool.status, 403, JSON.stringify(unapprovedBody));
-    assert.match(JSON.stringify(unapprovedBody), /approval|审批|批准/i);
+    if (tool === "persona_rebuild_managed_profile") {
+      assert.match(JSON.stringify(unapprovedBody), /approval|审批|批准/i);
+      assert.doesNotMatch(JSON.stringify(unapprovedBody), /approval blocked/i);
+    } else {
+      assert.match(JSON.stringify(unapprovedBody), /interview_not_ready/i);
+    }
     assert.equal(unapprovedBody.ok, false, `Missing approval gate on ${tool}`);
   }
 
   // 4c. Simulate the user setting Avatar and an agent appending to MEMORY.md.
+  assert.equal(fs.readFileSync(userPath, "utf8"), initialUser);
+  const editedUser = initialUser.replace("closeness_preference: respectful", "closeness_preference: reserved");
+  assert.notEqual(editedUser, initialUser);
+  fs.writeFileSync(userPath, editedUser);
   const identityPath = path.join(workspaceDir, "IDENTITY.md");
   fs.appendFileSync(identityPath, "- Avatar: avatars/stella-selfie-live.png\n- AvatarsDir: avatars/\n", "utf8");
   const memoryPath = path.join(workspaceDir, "MEMORY.md");
@@ -135,7 +167,7 @@ export async function verifyGateway({ port, rpc }, workspaceDir, token) {
   }
   assert.match(fs.readFileSync(profilePath, "utf8"), /revision: 6/);
   console.log("[integration] Layer 2 Gateway Process #1 WS RPC + approval gate + unlocked Avatar/MEMORY coexistence passed (revision 7).");
-  return { careerCommit, relocationCommit, relocationTime: commit1.updated_at, identityAfter };
+  return { careerCommit, relocationCommit, relocationTime: commit1.updated_at, identityAfter, editedUser };
 }
 
 export async function verifyRestart({ rpc }, workspaceDir, previous) {
@@ -168,6 +200,8 @@ export async function verifyRestart({ rpc }, workspaceDir, previous) {
   assert.match(recovered, /独立绘本作者与策展顾问/);
   assert.equal(fs.readFileSync(identityPath, "utf8"), identityAfter);
   assert.match(fs.readFileSync(memoryPath, "utf8"), /Runtime memory appended by OpenClaw agent/);
+  assert.equal(fs.readFileSync(path.join(workspaceDir, "USER.md"), "utf8"), previous.editedUser);
+  assert.equal(gotAfterRestart.contract.soul.closeness_preference, "respectful");
   const settled = await rpc("persona.effect.commit", careerCommit);
   assert.deepEqual(settled.synced_files, []);
   assert.equal(settled.revision, 7);

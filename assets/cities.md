@@ -1,0 +1,6 @@
+# Offline city data
+
+Each row of cities.json contains country or territory code, subdivision, IANA time zone and sorted localities. This is an offline sampling pool, not a complete gazetteer. The plugin never sends location or interview data to either provider.
+
+- [GeoNames cities15000](https://download.geonames.org/export/dump/cities15000.zip), © [GeoNames](https://www.geonames.org/export/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Source ZIP SHA-256 1fc54d0179faf83f29f344ff4ec863e2285c899ea65e7ff4525a84faaeccd070. Exclude CN and missing country or zone. Keep name for PPL, PPLA, PPLA2–4, PPLC and PPLG. Group by country, admin1 (or dash) and time zone. Deduplicate within each group.
+- For CN, substitute the 31 mainland provincial divisions in [Administrative-divisions-of-China](https://github.com/modood/Administrative-divisions-of-China) (WTFPL 2), [pca.json](https://cdn.jsdelivr.net/gh/modood/Administrative-divisions-of-China@master/dist/pca.json) SHA-256 4422a0976fbae5d9feb3f8edafa3eb4964489f8f5162d6ec5034ab3ab3f67649. Use direct municipalities once, plus prefecture and county names ending in 市 in other divisions. Strip the suffix for names longer than two characters. Group by province using Asia/Shanghai.

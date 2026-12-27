@@ -36,11 +36,7 @@ export function pluginConfig(workspaceDir, pluginRoot) {
       allow: [pluginId, "memory-core"],
       load: { paths: [pluginRoot] },
       entries: {
-        [pluginId]: {
-          enabled: true,
-          hooks: { allowConversationAccess: true, allowPromptModification: true },
-          config: {},
-        },
+        [pluginId]: { enabled: true },
       },
     },
   };

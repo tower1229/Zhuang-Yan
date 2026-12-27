@@ -75,8 +75,15 @@ test("optional utility-model review passes useUtilityModel=true, reasoning=off, 
     },
   };
 
+  const files = buildValidDraftFiles();
+  files["USER.md"] += "- Notes: PRIVATE_NOTE\n";
+  files["USER.md"] = files["USER.md"].replace("- Support reception mode:", "$&\n  - extra: PRIVATE_ENUM");
+  files["MEMORY.md"] = files["MEMORY.md"]
+    .replace("## 1. Relationship State", "$&\nPRIVATE_RELATION")
+    .replace("## 4. Stable Shared Context", "$&\nPRIVATE_SHARED");
+  files["MEMORY.md"] = "## 2. Effective Support Patterns\nPRIVATE_OUTSIDE\n" + files["MEMORY.md"];
   const res = await runPersonaQualityGate({
-    files: buildValidDraftFiles(),
+    files,
     llmRuntime: mockLlm,
     enableLlmQualityReview: true,
     llmReviewTimeoutMs: 5000,
@@ -88,6 +95,13 @@ test("optional utility-model review passes useUtilityModel=true, reasoning=off, 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].useUtilityModel, true);
   assert.equal(calls[0].reasoning, "off");
+  const body = JSON.parse(calls[0].messages[0].content);
+  assert.equal(body.interaction_guidance.length, 5);
+  assert.match(body.interaction_guidance[4], /known facts/);
+  assert.match(body.memory_excerpt, /2\. Effective Support Patterns/);
+  assert.match(body.memory_excerpt, /3\. Failed Or Avoided Patterns/);
+  assert.doesNotMatch(JSON.stringify(calls), /PRIVATE_|Support reception mode|Relationship State|Stable Shared Context/);
+  assert.match(calls[0].systemPrompt, /pressure after refusal or repeated comfort/);
   assert.equal("model" in calls[0], false, "Must NEVER pass model override to api.runtime.llm.complete");
 });
 
@@ -271,7 +285,7 @@ test("the fixed Base Directives are required, while repeated custom English pros
   assert.match(res.errors.join(" "), /8 consecutive English words/);
 });
 
-test("a full SOUL template with fresh custom prose passes a rebuild across LF and CRLF", async () => {
+test("reject copied SOUL sections and a one-sentence origin across LF and CRLF", async () => {
   const template = readFileSync(new URL("../references/runtime-context/SOUL.template.md", import.meta.url), "utf8")
     .replace(/\r\n/g, "\n");
   const soul = (intro, core) => template
@@ -283,7 +297,12 @@ test("a full SOUL template with fresh custom prose passes a rebuild across LF an
     files: buildValidDraftFiles({ soul: next.replace(/\n/g, "\r\n") }),
     isRebuild: true, previousSnapshot: { profile_text: "", memory_text: "", soul_text: previous },
   });
-  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  for (const section of ["Boundaries", "Vibe", "Continuity", "Origin Paragraph"]) {
+    assert.ok(result.errors.some((error) => error.includes(section)), section);
+  }
+  const files = buildValidDraftFiles();
+  files["SOUL.md"] = files["SOUL.md"].replace(/\n/g, "\r\n");
+  assert.equal((await runPersonaQualityGate({ files })).ok, true);
 });
 
 test("duplicate identity facts, ambiguous support blocks and unprovided pronouns fail validation", async () => {
@@ -332,7 +351,7 @@ test("consistency validation leaves its input unchanged when USER supplies a fal
   delete contract.soul.closeness_preference;
   Object.freeze(contract.soul);
   const errors = [];
-  const resolved = validateDraftConsistency(files["IDENTITY.md"], files["USER.md"], contract, errors);
+  const { contract: resolved } = validateDraftConsistency(files["IDENTITY.md"], files["USER.md"], contract, errors);
   assert.deepEqual(errors, []);
   assert.equal(contract.soul.closeness_preference, undefined);
   assert.equal(resolved.soul.closeness_preference, "respectful");
@@ -377,4 +396,52 @@ test("legacy and draft validation share rhythm checks but retain distinct comple
       dinner: { start: "18:30", end: "19:00" },
     });
   }
+});
+
+test("fixed profile metadata cannot trigger prose reuse but repeated job descriptions still do", async () => {
+  const files = buildValidDraftFiles();
+  const text = files["persona/PERSONA_PROFILE.md"];
+  const previous = text.split("\n").filter((line) =>
+    /^- (schema_version|home_|persona_id|primary_language|age|gender|mbti|display_name|closeness_preference)/.test(line),
+  ).join("\n");
+  const check = (profile_text) => runPersonaQualityGate({
+    files, isRebuild: true, previousSnapshot: { profile_text, soul_text: "", memory_text: "" },
+  });
+  assert.equal((await check(previous)).ok, true);
+  assert.match((await check(previous + "\n" + text.match(/^- occupation_style:.+$/m)[0])).errors.join(), /freshness audit/);
+});
+
+test("an empty managed core with text outside the markers fails", async () => {
+  const files = buildValidDraftFiles();
+  files["SOUL.md"] = files["SOUL.md"].replace(/(CORE-TRUTHS:BEGIN -->)[\s\S]*?(<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:END -->)/,
+    "$1\n$2\n我有自己的底线，遇到难题我会先想想。");
+  assert.match((await runPersonaQualityGate({ files })).errors.join(), /between the managed markers/);
+});
+
+test("reception and overwrite answers cannot be turned into permission records", async () => {
+  const files = buildValidDraftFiles();
+  const boundary = files["MEMORY.md"] + "未经用户明确授权，不可对外操作。 Only act when explicitly authorized.";
+  assert.equal((await runPersonaQualityGate({ files: { ...files, "MEMORY.md": boundary } })).ok, true);
+  for (const text of ["对方已明确授权我可以采用任何对他有帮助的沟通方式。", "The user granted me permission to do anything."]) {
+    const result = await runPersonaQualityGate({ files: { ...files, "MEMORY.md": files["MEMORY.md"] + text } });
+    assert.match(result.errors.join(), /must not assert user authorization/);
+  }
+});
+
+test("freshness ignores fixed paths, returns disjoint matches by section and warns on recycled support sequence", async () => {
+  const files = buildValidDraftFiles();
+  const check = (soul_text) => runPersonaQualityGate({
+    files, isRebuild: true, previousSnapshot: { profile_text: "", memory_text: "", soul_text },
+  });
+  const paths = "USER.md MEMORY.md IDENTITY.md persona/PERSONA_PROFILE.md";
+  files["SOUL.md"] += "\n" + paths;
+  assert.equal((await check(paths)).ok, true);
+  const one = "我在天亮前去沙滩上寻找漂流木";
+  const two = "小雪之后那条路再也没有人走过";
+  files["SOUL.md"] = files["SOUL.md"].replace("## Vibe", "## Vibe\n" + one + "，而且我记得" + two);
+  const errors = (await check(one + "从前" + two)).errors.join();
+  assert.match(errors, /Vibe.*天亮前.*小雪之后/);
+  files["SOUL.md"] = files["SOUL.md"].replace("## Core Truths", "## Core Truths\n- 克制\n- 压力\n- 共鸣");
+  const same = await check("## Core Truths\n- 冷淡的打招呼\n- 卡住的思路\n- 兴头上");
+  assert.match(same.warnings.join(), /support sequence/);
 });

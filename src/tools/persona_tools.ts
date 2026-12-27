@@ -1,7 +1,10 @@
 import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
 import { getPersonaCapabilities } from "../contracts/capabilities";
 import { SUPPORT_MODE_ORDER } from "../contracts/support_reception";
+import { readTextFileIfExists, resolveWorkspaceFilePath } from "../profile/workspace_files";
+import { drawSample } from "../sampling/persona_sample";
 import { INTERVIEW_ACTIONS, resolveInterviewStart, type InterviewStateManager } from "../interview/interview_state";
+import { INTERVIEW_REFERENCES } from "../interview/drafting";
 import { isPlainRecord } from "../lib/guards";
 import type { PersonaPluginRuntimeConfig } from "../plugin_metadata";
 import type { LlmCompleteRuntimeLike } from "../quality/quality_gate";
@@ -18,7 +21,7 @@ function wrapToolPayload(payload: unknown) {
 
 const EMPTY_PARAMETERS = { type: "object", properties: {}, additionalProperties: false } as const;
 
-function readDraftFiles(value: unknown): PersonaWorkspaceDraftFiles {
+export function readDraftFiles(value: unknown): PersonaWorkspaceDraftFiles {
   const input = isPlainRecord(value) ? value : {};
   const projections = isPlainRecord(input.projections) ? input.projections : {};
   // Preserve the approved text exactly. The quality gate reports missing or mistyped files.
@@ -63,8 +66,12 @@ const INTERVIEW_ADVANCE_SCHEMA = {
   properties: {
     action: {
       type: "string",
-      enum: INTERVIEW_ACTIONS,
+      enum: [...INTERVIEW_ACTIONS, "read_reference", "preflight"],
+      description: "Read initialization_flow during the interview. At Step 8 read drafting resources and preflight the draft without approval.",
     },
+    draft: COMMIT_FILES_SCHEMA,
+    reference: { type: "string", enum: Object.keys(INTERVIEW_REFERENCES) },
+    page: { type: "integer", minimum: 1 },
     mode: { type: "string", enum: ["init", "rebuild"] },
     language: { type: "string", enum: ["zh", "en"] },
     confirmed: { type: "boolean" },
@@ -173,15 +180,46 @@ export function createPersonaTools(deps: {
       name: "persona_interview_advance",
       label: "Advance persona interview",
       description:
-        "Advance, query, or cancel the phased Step 0-8 persona initialization/rebuild interview state machine for this session.",
+        "Advance or inspect the Step 0-8 interview. Step 8 returns a structured drafting brief. Use preflight({draft: {profile, projections}}) before requesting a write.",
       parameters: INTERVIEW_ADVANCE_SCHEMA,
       async execute(_callId, params) {
+        if (isPlainRecord(params) && params.action === "read_reference") {
+          return wrapToolPayload(await interviewManager.readReference(
+            sessionKey, workspaceKey, params.reference, params.page,
+          ));
+        }
+        if (isPlainRecord(params) && params.action === "preflight") {
+          const interview = await interviewManager.readyInterview(sessionKey, workspaceKey);
+          if (!interview) return wrapToolPayload({ ok: false, code: "interview_not_ready" });
+          const result = await lifecycleService.preflightDraft({
+            workspaceDir, agentId, sessionKey, interview, isRebuild: interview.mode === "rebuild",
+            files: readDraftFiles(params.draft),
+          });
+          return wrapToolPayload({ ...result, preflight: true, written: false });
+        }
         const input = (params ?? {}) as Parameters<InterviewStateManager["advance"]>[1];
         const result = await interviewManager.advance(sessionKey, {
           ...input,
+          restart: false,
+          requestedCity: undefined,
+          cityPool: undefined,
+          sampleForDraft: async (state) => {
+            const current = await lifecycleService.getRecord(workspaceDir, agentId);
+            const profile = "persona/PERSONA_PROFILE.md";
+            const legacy = !current && state.existing_targets.includes(profile)
+              ? readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, profile)) : undefined;
+            return drawSample(state, current, legacy?.match(/^- home_city:[ \t]*(.+)$/mi)?.[1]);
+          },
           workspaceKey,
           ...(input.action === "start" ? resolveInterviewStart(workspaceDir, input.mode) : {}),
         });
+        if (result.ok && input.action === "start") {
+          return wrapToolPayload({ ...result, guidance: "Read initialization_flow via action read_reference before interviewing." });
+        }
+        // A turn can reach Step 8 and call the write tool before another prompt hook runs.
+        if (result.ok && result.state?.step === 8) {
+          return wrapToolPayload({ ...result, drafting: interviewManager.draftingBrief(result.state) });
+        }
         return wrapToolPayload(result);
       },
     },

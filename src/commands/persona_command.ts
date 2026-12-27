@@ -1,4 +1,5 @@
 import type { OpenClawPluginApi, PluginCommandContext, PluginCommandResult } from "openclaw/plugin-sdk/core";
+import { hasRegion, lookupCity } from "../sampling/cities";
 import { getPersonaCapabilities } from "../contracts/capabilities";
 import { resolveInterviewStart, type InterviewStateManager } from "../interview/interview_state";
 import { PERSONA_PLUGIN_ID, PERSONA_PLUGIN_VERSION } from "../plugin_metadata";
@@ -46,9 +47,13 @@ function createPersonaCommandHandler(deps: {
             home_timezone: record?.contract.identity.home_timezone ?? null,
             mbti: record?.contract.rich?.mbti ?? null,
             occupation_style: record?.contract.identity.occupation_style ?? null,
+            last_draw: record?.recent_samples?.[0] ? {
+              city: record.recent_samples[0].home_city, area: record.recent_samples[0].home_area,
+              country: record.recent_samples[0].country_code, source: record.recent_samples[0].city_source,
+            } : null,
             last_evolutions: record?.last_evolutions ?? {},
             active_interview: interview?.active && interview.workspace_key === workspaceKey
-              ? { mode: interview.mode, step: interview.step, language: interview.interview_language }
+              ? { mode: interview.mode, step: interview.step, approval: interview.approval?.status ?? null, language: interview.interview_language }
               : null,
             capabilities: getPersonaCapabilities(),
           },
@@ -81,11 +86,32 @@ function createPersonaCommandHandler(deps: {
       return { text: JSON.stringify(response, null, 2) };
     }
 
+    if (subcommand === "resume") {
+      const result = await deps.interviewManager.resumeLegacy(
+        sessionKey, workspaceKey, workspaceDir, flags.has("--confirm-overwrite"),
+      );
+      return { text: JSON.stringify(result) };
+    }
+
     if (subcommand === "init") {
       const { mode, existingTargets } = resolveInterviewStart(workspaceDir, flags.has("--rebuild") ? "rebuild" : "init");
       const language = flags.has("--en") ? "en" : "zh";
+      const cityIndex = tokens.findIndex((token) => token.toLowerCase() === "--city");
+      const regionIndex = tokens.findIndex((token) => token.toLowerCase() === "--region");
+      const cityPool = flags.has("--global") ? "global" : regionIndex >= 0 ? tokens[regionIndex + 1]?.toUpperCase() : undefined;
+      const selectors = tokens.filter((token) => /^--(?:city|global|region)$/i.test(token));
+      if (selectors.length > 1 || (regionIndex >= 0 && (!cityPool || !hasRegion(cityPool)))) {
+        return { text: language === "en" ? "Choose one valid --region CC, --city or --global." : "请单选有效的 --region 国家代码、--city 或 --global。" };
+      }
+      const city = tokens.slice(cityIndex + 1).join(" ").split(/(?:^| )--/)[0];
+      const requestedCity = cityIndex < 0 ? undefined : lookupCity(city, language);
+      if (cityIndex >= 0 && !requestedCity) {
+        return { text: language === "en" ? "Unknown or ambiguous city. Use --city CC/Area/City." : "城市不存在或有重名，请用 --city 国家代码/地区/城市名。" };
+      }
       const result = await deps.interviewManager.advance(sessionKey, {
+        requestedCity, cityPool,
         action: "start",
+        restart: true,
         workspaceKey,
         mode,
         language,
@@ -182,7 +208,7 @@ function createPersonaCommandHandler(deps: {
     }
 
     return {
-      text: "Usage: /persona [status | doctor | recover | init [--rebuild] [--en] | adopt [--dry-run] [--sync] | export [--sync]]",
+      text: "Usage: /persona [status | doctor | recover | resume [--confirm-overwrite] | init [--rebuild] [--en] [--city CC/City | --region CC | --global] | adopt [--dry-run] [--sync] | export [--sync]]",
     };
   };
 }

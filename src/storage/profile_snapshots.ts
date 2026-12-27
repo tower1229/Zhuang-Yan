@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { checkSampleBaseline, nextHistory } from "../sampling/persona_sample";
 import type {
   DraftSnapshot,
   PendingInitialization,
   PersonaContractV1,
+  PersonaSample,
   StoredPersonaRecordV2,
 } from "../types/persona_contract";
 import { buildWorkspaceScopeKey, normalizeWorkspacePath } from "./keyed_store_adapter";
@@ -14,6 +16,7 @@ export type ProfileWrite = {
   contract: PersonaContractV1;
   draftSnapshot: DraftSnapshot;
   projection?: PendingInitialization;
+  sample?: PersonaSample;
 };
 
 export type LifecycleWriteResult =
@@ -78,6 +81,8 @@ export class ProfileSnapshots {
             },
           };
         }
+        const stale = checkSampleBaseline(params.sample, current);
+        if (stale) return { write: false, result: stale };
         // Publish a pointer only after the new snapshot is durable. Never replace
         // the previous revision's freshness baseline on a failed write or CAS.
         if (!staged) {
@@ -101,6 +106,7 @@ export class ProfileSnapshots {
           committed_events: current?.committed_events ?? {},
           pending_receipts: {},
           snapshot_key: snapshotKey,
+          recent_samples: params.sample ? nextHistory(params.sample, current) : current?.recent_samples,
           pending_initialization: params.projection,
           projection_recovery: {
             profile_synced_revision: mode === "adopt" && !params.syncProfileMarkdown ? revision : 0,

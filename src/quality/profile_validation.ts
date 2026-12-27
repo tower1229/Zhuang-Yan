@@ -1,6 +1,6 @@
 import { requiredListErrors } from "../contracts/contract_rules";
 import { parseClosenessPreference, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
-import { RHYTHM_ACTIVITY_KEYS } from "../plugin_metadata";
+import { PERSONA_CONTRACT_SCHEMA_VERSION, RHYTHM_ACTIVITY_KEYS } from "../plugin_metadata";
 import {
   buildPersonaContractFromProfile,
   parsePersonaProfileMarkdown,
@@ -67,6 +67,9 @@ export function validateProfile(profileText: string, mode: "draft" | "legacy") {
   }
 
   if (draft) {
+    if (parsed.sections.meta?.schema_version !== PERSONA_CONTRACT_SCHEMA_VERSION) {
+      errors.push("PERSONA_PROFILE.md Meta requires schema_version: " + PERSONA_CONTRACT_SCHEMA_VERSION);
+    }
     const raw = parsed.sections.soul?.closeness_preference;
     if (typeof raw === "string" && raw.trim() && !parseClosenessPreference(raw)) {
       errors.push(

@@ -28,7 +28,7 @@ test("phased interview state machine runs Step 0 -> 8, warms cache after restart
       action: "start",
       mode: "rebuild",
       language: "zh",
-      existingTargets: ["SOUL.md"],
+      existingTargets: ["SOUL.md", "USER.md"],
     });
     assert.equal(s0.state.step, 0);
     assert.equal(s0.state.overwrite_confirmed, false);
@@ -77,6 +77,21 @@ test("phased interview state machine runs Step 0 -> 8, warms cache after restart
     const gaps = inspectUserMdGaps(workspaceDir);
     assert.equal(gaps.exists, true);
     assert.ok(gaps.missing.includes("Pronouns"));
+    fs.writeFileSync(path.join(workspaceDir, "USER.md"),
+      "- **What to call them:** Lin\n- **Pronouns:** he/him\n- **Timezone:** GMT+8 (Asia/Shanghai)\n");
+    const legacy = inspectUserMdGaps(workspaceDir);
+    assert.deepEqual(legacy.present, ["What to call them", "Pronouns", "Timezone"]);
+    assert.equal(legacy.timezone, "GMT+8 (Asia/Shanghai)");
+    fs.appendFileSync(path.join(workspaceDir, "USER.md"), "<!--\n- Support reception mode:\n  - pacing: fast\n-->\n");
+    assert.ok(inspectUserMdGaps(workspaceDir).missing.includes("Support reception mode"));
+    fs.appendFileSync(path.join(workspaceDir, "USER.md"), "- Support reception mode:\n  - pacing: fast\n");
+    assert.ok(inspectUserMdGaps(workspaceDir).missing.includes("Support reception mode"));
+    const unconfirmed = mgr2.buildActiveInterviewInjection({ ...(await mgr2.getState(sk)), overwrite_confirmed: false }, workspaceDir);
+    assert.match(unconfirmed, /No USER.md was confirmed/);
+    assert.doesNotMatch(unconfirmed, /GMT\+8/);
+    fs.writeFileSync(path.join(workspaceDir, "USER.md"), Buffer.from([0xff]));
+    assert.equal(inspectUserMdGaps(workspaceDir).unavailable, true);
+    assert.match(mgr2.buildActiveInterviewInjection(await mgr2.getState(sk), workspaceDir), /could not be checked safely/);
 
     const s8 = await mgr2.advance(sk, {
       action: "set_user_facts",

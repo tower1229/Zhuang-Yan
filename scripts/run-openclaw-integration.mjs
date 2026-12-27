@@ -103,6 +103,9 @@ try {
     true,
     `Installed plugin not found at ${installedPluginRoot}`,
   );
+  const icon = fs.readFileSync(path.join(installedPluginRoot, "assets", "icon.png"));
+  assert.equal(icon.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.ok(icon.length <= 512 * 1024, "ClawHub catalog icon exceeds 512 KiB");
 
   // 3. Layer 1: In-process host probe using the installed plugin directory
   const probe = spawnSync(

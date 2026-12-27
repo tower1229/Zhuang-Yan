@@ -1,4 +1,4 @@
-import { completeInterview } from "./helpers/interview.mjs";
+import { completeInterview, withSample } from "./helpers/interview.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -46,8 +46,7 @@ function createMockPluginApi(workspaceDir) {
 async function seedManagedWorkspace(toolFactories, workspaceDir) {
   const tools = toolFactories[0]({ workspaceDir, agentId: "main", sessionKey: "agent:main:test" });
   const commit = tools.find((t) => t.name === "persona_commit_initialization");
-  const files = buildValidDraftFiles();
-  await completeInterview(tools);
+  const files = withSample(buildValidDraftFiles(), await completeInterview(tools));
   const res = await commit.execute("seed-1", {
     profile: files["persona/PERSONA_PROFILE.md"],
     projections: {

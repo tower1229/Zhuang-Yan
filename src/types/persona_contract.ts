@@ -240,6 +240,7 @@ export interface StoredPersonaRecordV2 {
   committed_events: Record<string, CommittedEventRecord>;
   pending_receipts: Record<string, PreparedReceiptRecord>;
   projection_recovery: ProjectionRecoveryState;
+  recent_samples?: SampleHistoryEntry[];
   snapshot_key?: string;
   pending_initialization?: PendingInitialization;
 }
@@ -268,8 +269,55 @@ export interface MbtiLookupResult {
 
 export type InterviewStep = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
+export interface HomeLocation {
+  home_area?: string;
+  country_code?: string;
+  city_source?: "explicit" | "region" | "user_timezone" | "host_timezone" | "locale" | "global";
+  home_city: string;
+  home_country: string;
+  home_timezone: string;
+}
+
+export interface Disposition {
+  drive: string;
+  tradeoff: string;
+  decision: string;
+  conflict: string;
+  humor: string;
+  cadence: string;
+}
+
+export interface PersonaAnchors {
+  // Missing on samples locked before disposition sampling shipped.
+  disposition?: Disposition;
+  occupation: string;
+  environment: string;
+  hobbies: string[];
+  origin: string;
+  tension: string;
+  aesthetic: string;
+}
+
+export interface SampleHistoryEntry extends Partial<HomeLocation> {
+  home_city: string;
+  anchors?: PersonaAnchors;
+}
+
+export interface PersonaSample extends HomeLocation, PersonaAnchors {
+  baseline: number;
+  shared_skill: string;
+}
+
 export interface InterviewSessionState {
+  requested_city?: HomeLocation;
+  city_pool?: string;
+  sample?: PersonaSample;
   interview_id: string;
+  approval?: {
+    id: string;
+    status: "pending" | "cancelled" | "timeout" | "deny" | "allow-once";
+    expires_at: number;
+  };
   workspace_key?: string;
   active: boolean;
   mode: "init" | "rebuild";

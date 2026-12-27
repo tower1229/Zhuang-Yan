@@ -34,6 +34,21 @@ test("package.json and openclaw.plugin.json satisfy v2.0 OpenClaw >=2026.12.21 c
   ]);
 });
 
+test("the pinned development host can use its overridden parsers, glob matcher and npm CLI", () => {
+  const host = createRequire(require.resolve("openclaw"));
+  const { parseHTML, DOMParser } = host("linkedom");
+  const { document } = parseHTML('<main><a class="topic">a &amp; b</a></main>');
+  assert.equal(document.querySelector("a.topic").textContent, "a & b");
+  const xml = new DOMParser().parseFromString('<doc><field id="ok"/></doc>', "text/xml");
+  assert.equal(xml.querySelector("field").getAttribute("id"), "ok");
+  const parser = host("parse5");
+  const html = "<p>one &amp; two</p>";
+  assert.equal(parser.serialize(parser.parseFragment(html)), html);
+  assert.equal(host("minimatch").minimatch("src/profile/profile_parser.ts", "src/**/*.ts"), true);
+  const npm = host.resolve("npm/package.json");
+  assert.ok(fs.existsSync(path.resolve(path.dirname(npm), host("npm/package.json").bin.npm)));
+});
+
 test("dist/index.js exports only personaPluginEntry and default (no legacy bridge symbols)", () => {
   const entryPath = path.join(repoRoot, "dist", "index.js");
   assert.equal(fs.existsSync(entryPath), true, "dist/index.js must exist after build");
@@ -92,12 +107,16 @@ test("resolvePersonaPluginConfig validates defaults, bounds, types, and matches 
 
   const custom = resolvePersonaPluginConfig({
     enablePromptInjection: false,
+    enableInteractionPreferences: false,
+    ownerDeviceId: "a".repeat(64),
     enableLlmQualityReview: true,
     llmReviewTimeoutMs: 5000,
     receiptTtlMs: 60000,
   });
   assert.deepEqual(custom, {
     enablePromptInjection: false,
+    enableInteractionPreferences: false,
+    ownerDeviceId: "a".repeat(64),
     enableLlmQualityReview: true,
     llmReviewTimeoutMs: 5000,
     receiptTtlMs: 60000,
@@ -106,6 +125,11 @@ test("resolvePersonaPluginConfig validates defaults, bounds, types, and matches 
   assert.throws(() => resolvePersonaPluginConfig([]), /must be an object/);
   assert.throws(() => resolvePersonaPluginConfig({ unknownField: true }), /unknown configuration field/);
   assert.throws(() => resolvePersonaPluginConfig({ enablePromptInjection: "true" }), /must be a boolean/);
+  assert.equal(defaults.enableInteractionPreferences, true);
+  assert.throws(() => resolvePersonaPluginConfig({ enableInteractionPreferences: "true" }), /must be a boolean/);
+  for (const ownerDeviceId of [null, true, ["device"], "*", "  ", "0".repeat(63), "g".repeat(64)]) {
+    assert.throws(() => resolvePersonaPluginConfig({ ownerDeviceId }), /ownerDeviceId/);
+  }
   assert.throws(() => resolvePersonaPluginConfig({ enableLlmQualityReview: 1 }), /must be a boolean/);
   assert.throws(() => resolvePersonaPluginConfig({ llmReviewTimeoutMs: 500 }), /between 1000 and 60000/);
   assert.throws(() => resolvePersonaPluginConfig({ llmReviewTimeoutMs: 60001 }), /between 1000 and 60000/);

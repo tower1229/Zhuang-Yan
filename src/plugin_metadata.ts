@@ -38,6 +38,8 @@ export const RHYTHM_ACTIVITY_KEYS = [
 
 export interface PersonaPluginRuntimeConfig {
   enablePromptInjection: boolean;
+  enableInteractionPreferences: boolean;
+  ownerDeviceId: string;
   enableLlmQualityReview: boolean;
   llmReviewTimeoutMs: number;
   receiptTtlMs: number;
@@ -45,6 +47,8 @@ export interface PersonaPluginRuntimeConfig {
 
 const ALLOWED_CONFIG_KEYS = new Set<string>([
   "enablePromptInjection",
+  "enableInteractionPreferences",
+  "ownerDeviceId",
   "enableLlmQualityReview",
   "llmReviewTimeoutMs",
   "receiptTtlMs",
@@ -86,7 +90,17 @@ export function resolvePersonaPluginConfig(
     }
   }
 
+  const ownerDeviceId = rawConfig?.ownerDeviceId === undefined ? "" : rawConfig.ownerDeviceId;
+  if (typeof ownerDeviceId !== "string" || !/^(?:[0-9a-f]{64})?$/.test(ownerDeviceId)) {
+    throw new Error('persona-plugin config "ownerDeviceId" must be empty or a 64-character lowercase hex device ID');
+  }
   return {
+    ownerDeviceId,
+    enableInteractionPreferences: readBool(
+      rawConfig?.enableInteractionPreferences,
+      true,
+      "enableInteractionPreferences",
+    ),
     enablePromptInjection: readBool(
       rawConfig?.enablePromptInjection,
       true,

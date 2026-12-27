@@ -1,47 +1,14 @@
+import { fixture } from "./helpers/runtime-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { buildValidDraftFiles, buildLegacyV120ProfileFixture } from "./helpers/persona-draft-fixture.mjs";
 import { commitInput, completeInterview } from "./helpers/interview.mjs";
 
 const require = createRequire(import.meta.url);
-const { registerPersonaV2Plugin } = require("../dist/src/runtime/register_persona_plugin.js");
-const { createInMemoryKeyedStoreV2 } = require("../dist/src/storage/keyed_store_adapter.js");
 const { computePatchDigest } = require("../dist/src/contracts/patch_validator.js");
-
-function fixture(t) {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-recovery-"));
-  t.after(() => fs.rmSync(workspaceDir, { recursive: true, force: true }));
-  const stores = { lifecycleStore: createInMemoryKeyedStoreV2(), interviewStore: createInMemoryKeyedStoreV2() };
-  const ctx = { workspaceDir, agentId: "main", sessionKey: "agent:main:recovery" };
-  function boot(options = {}) {
-    let command;
-    let factory;
-    const hooks = new Map();
-    const runtime = registerPersonaV2Plugin({
-      config: { agents: { defaults: { workspace: workspaceDir } } },
-      runtime: {},
-      registerCommand(cmd) { command = cmd.handler; },
-      registerTool(fn) { factory = fn; },
-      on(name, handler) { hooks.set(name, handler); },
-      ...options.api,
-    }, options.stores ?? stores);
-    const tools = factory(ctx);
-    return {
-      ...runtime, tools, hooks, factory,
-      cmd: async (args, context = ctx) => JSON.parse((await command({ ...context, args })).text),
-      execute: async (name, input) => (await tools.find((tool) => tool.name === name).execute("call", input)).details,
-      submit: async (files = buildValidDraftFiles(), rebuild = false) => {
-        const name = rebuild ? "persona_rebuild_managed_profile" : "persona_commit_initialization";
-        return (await tools.find((tool) => tool.name === name).execute("submit", commitInput(files))).details;
-      },
-    };
-  }
-  return { boot, workspaceDir, stores, ctx, file: (name) => path.join(workspaceDir, name) };
-}
 
 function blockRename(t, target) {
   const rename = fs.renameSync;
@@ -58,8 +25,8 @@ test("unavailable retained storage cannot silently switch to memory or write fil
     const report = await app.cmd("doctor");
     assert.equal(report.healthy, false);
     assert.equal(report.code, "persona_storage_unavailable");
-    await completeInterview(app.tools);
-    await assert.rejects(app.submit(), /persona_storage_unavailable/);
+    await assert.rejects(completeInterview(app.tools), /persona_storage_unavailable/);
+    assert.equal((await app.submit()).code, "interview_not_ready");
     assert.deepEqual(fs.readdirSync(workspaceDir), []);
   }
   const missingInterview = boot({ stores: { lifecycleStore: stores.lifecycleStore } });
@@ -487,8 +454,8 @@ test("a snapshot cannot be mistaken for a persona record and overwritten by init
   const key = app.stateStore.scopeKey(workspaceDir);
   const snapshot = { profile_text: "old", soul_text: "soul", memory_text: "memory" };
   await stores.lifecycleStore.register(key, snapshot);
-  await completeInterview(app.tools);
-  await assert.rejects(app.submit(), /Unexpected lifecycle record/);
+  await assert.rejects(completeInterview(app.tools), /Unexpected lifecycle record/);
+  assert.equal((await app.submit()).code, "interview_not_ready");
   assert.deepEqual(await stores.lifecycleStore.lookup(key), snapshot);
   assert.deepEqual(fs.readdirSync(workspaceDir), []);
 });

@@ -12,8 +12,9 @@ export async function buildPersonaDoctorReport(params: {
   sessionKey: string;
 }): Promise<Record<string, unknown>> {
   let record;
+  let interview;
   try {
-    [record] = await Promise.all([
+    [record, interview] = await Promise.all([
       params.lifecycleService.getRecord(params.workspaceDir, params.agentId),
       params.interviewManager.getState(params.sessionKey),
     ]);
@@ -63,6 +64,8 @@ export async function buildPersonaDoctorReport(params: {
     managed: Boolean(record?.managed),
     revision: record?.revision ?? 0,
     updated_at: record?.updated_at ?? null,
+    approval: interview?.workspace_key === params.lifecycleService.scopeKey(params.workspaceDir, params.agentId)
+      ? interview?.approval?.status ?? null : null,
     pending_receipts: record ? Object.keys(record.pending_receipts).length : 0,
     projection_recovery: record?.projection_recovery ?? null,
     workspace_files: files,

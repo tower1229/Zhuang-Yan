@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { MAX_USER_MD_BYTES } from "../contracts/support_reception";
 import { WORKSPACE_TARGET_PATHS } from "../types/persona_contract";
 import type {
   PersonaContractV1,
@@ -52,6 +53,47 @@ export function readTextFileIfExists(filePath: string): string | undefined {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return undefined;
+  }
+}
+
+type WorkspaceUserRead =
+  | { status: "ok"; text: string }
+  | { status: "missing" | "outside_link" | "read_error"; text?: undefined };
+
+/** Only call after scope/consent checks. Never retry a failed read against cached text. */
+export function readWorkspaceUser(workspaceDir: string): WorkspaceUserRead {
+  try {
+    if (fs.lstatSync(workspaceDir).isSymbolicLink()) return { status: "outside_link" };
+    const file = resolveWorkspaceFilePath(workspaceDir, "USER.md");
+    const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!entry) return { status: "missing" };
+    if (entry.isSymbolicLink()) return { status: "outside_link" };
+    if (!entry.isFile() || entry.size > MAX_USER_MD_BYTES) return { status: "read_error" };
+    if (entry.nlink !== 1n || path.dirname(fs.realpathSync(file)) !== fs.realpathSync(workspaceDir)) {
+      return { status: "outside_link" };
+    }
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      if (!opened.isFile() || opened.nlink !== 1n || entry.dev !== opened.dev || entry.ino !== opened.ino) {
+        return { status: "outside_link" };
+      }
+      if (opened.size !== entry.size || opened.ctimeNs !== entry.ctimeNs) return { status: "read_error" };
+      const bytes = Buffer.alloc(Number(opened.size));
+      let offset = 0;
+      while (offset < bytes.length) {
+        const count = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+        if (!count) return { status: "read_error" };
+        offset += count;
+      }
+      const after = fs.fstatSync(fd, { bigint: true });
+      if (after.size !== opened.size || after.ctimeNs !== opened.ctimeNs) return { status: "read_error" };
+      return { status: "ok", text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { status: "read_error" };
   }
 }
 

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Zhuang-Yan</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#146273"/><stop offset="1" stop-color="#0E2A46"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.85" cy="0.02" r="0.93">
+      <stop stop-color="#8ECABE" stop-opacity=".45"/><stop offset="1" stop-color="#8ECABE" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect width="512" height="512" rx="114"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="url(#sky)"/>
+    <rect width="512" height="512" fill="url(#glow)"/>
+    <path d="M-16 378 Q91 317 229 383 T528 355 V527 H-16Z" fill="#2B7480"/>
+    <path d="M-16 436 C121 530 333 313 528 412 V527 H-16Z" fill="#195165"/>
+    <path d="M-20 433 C158 341 303 567 528 416 V527 H-20Z" fill="#0F364F"/>
+    <path d="M263 96 C168 90 92 147 92 242 C92 283 107 315 136 342 L120 399 Q118 412 131 405 L208 368 C238 375 261 374 283 368 C248 361 222 346 216 316 C214 303 224 297 242 297 C270 298 285 291 286 278 L285 265 L296 256 L290 245 L308 238 Q315 234 308 224 L282 190 C280 146 254 126 222 121 Q238 105 263 96Z" fill="#FFF6DF"/>
+    <path d="M198 355 C157 329 164 285 183 254 C205 218 214 158 175 144 C202 153 229 173 215 231 C203 273 165 299 198 355Z" fill="#E1BB88"/>
+    <path transform="translate(362 147) scale(1.31)" d="M0 -50 C7 -15 15 -7 47 0 C15 7 7 15 0 50 C-7 15 -15 7 -47 0 C-15 -7 -7 -15 0 -50Z" fill="#FFE3A5"/>
+    <path transform="translate(396 246) scale(0.54)" d="M0 -50 C7 -15 15 -7 47 0 C15 7 7 15 0 50 C-7 15 -15 7 -47 0 C-15 -7 -7 -15 0 -50Z" fill="#FFE3A5"/>
+  </g>
+</svg>

@@ -1,10 +1,10 @@
-import { nextMissingSupportField, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
-import { readTextFileIfExists, resolveWorkspaceFilePath } from "../profile/workspace_files";
+import { draftingBrief } from "./drafting";
+import { nextMissingSupportField, parseSupportReceptionBlock, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
+import { readWorkspaceUser } from "../profile/workspace_files";
 import type {
   InterviewSessionState,
   StoredPersonaRecordV2,
 } from "../types/persona_contract";
-import { readMbtiReferenceMarkdown, readSoulTemplateMarkdown } from "./mbti_lookup";
 
 export { nextMissingSupportField, SUPPORT_MODE_ORDER, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
 
@@ -30,20 +30,23 @@ export function detectExplicitInitIntent(
 
 export interface UserMdGapInspection {
   exists: boolean;
+  unavailable?: boolean;
   present: string[];
   missing: string[];
   timezone?: string;
 }
 
 export function inspectUserMdGaps(workspaceDir: string): UserMdGapInspection {
-  const raw = readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, "USER.md"));
-  if (!raw) {
+  const user = readWorkspaceUser(workspaceDir);
+  if (user.status !== "ok") {
     return {
-      exists: false,
+      exists: user.status !== "missing",
+      unavailable: user.status !== "missing",
       present: [],
       missing: ["What to call them", "Pronouns", "Timezone", "Support reception mode"],
     };
   }
+  const raw = user.text;
   const present: string[] = [];
   const missing: string[] = [];
   const checkField = (label: string, regex: RegExp): string | undefined => {
@@ -56,10 +59,10 @@ export function inspectUserMdGaps(workspaceDir: string): UserMdGapInspection {
     missing.push(label);
     return undefined;
   };
-  checkField("What to call them", /^- What to call them:[ \t]*(.+)$/m);
-  checkField("Pronouns", /^- Pronouns:[ \t]*(.+)$/m);
-  const timezone = checkField("Timezone", /^- Timezone:[ \t]*(.+)$/m);
-  if (/^- Support reception mode:/m.test(raw)) {
+  checkField("What to call them", /^- (?:\*\*)?What to call them:(?:\*\*)?[ \t]*(.*)$/m);
+  checkField("Pronouns", /^- (?:\*\*)?Pronouns:(?:\*\*)?[ \t]*(.*)$/m);
+  const timezone = checkField("Timezone", /^- (?:\*\*)?Timezone:(?:\*\*)?[ \t]*(.*)$/m);
+  if (!nextMissingSupportField(parseSupportReceptionBlock(raw).preferences)) {
     present.push("Support reception mode");
   } else {
     missing.push("Support reception mode");
@@ -128,14 +131,17 @@ export function buildActiveInterviewInjection(
   }
 
   if (state.step === 7) {
-    const gap = workspaceDir && state.existing_targets.includes("USER.md")
+    const gap = workspaceDir && state.overwrite_confirmed && state.existing_targets.includes("USER.md")
       ? inspectUserMdGaps(workspaceDir)
       : undefined;
-    const gapSummary = gap
-      ? gap.exists
-        ? `Existing USER.md gap-check: present=[${gap.present.join(", ")}], missing=[${gap.missing.join(", ")}]${gap.timezone ? ` (existing Timezone=${gap.timezone})` : ""}.`
-        : "No existing USER.md found; collect What to call them, Pronouns (must explicitly ask), and optional durable notes/boundaries."
-      : "No USER.md was confirmed for reading. Collect missing facts without opening existing files.";
+    let gapSummary = "No USER.md was confirmed for reading. Collect missing facts without opening existing files.";
+    if (gap?.unavailable) {
+      gapSummary = "Existing USER.md could not be checked safely. Ask for missing facts without opening the file.";
+    } else if (gap?.exists) {
+      gapSummary = `Existing USER.md gap-check: present=[${gap.present.join(", ")}], missing=[${gap.missing.join(", ")}]${gap.timezone ? ` (existing Timezone=${gap.timezone})` : ""}.`;
+    } else if (gap) {
+      gapSummary = "No existing USER.md found. Collect What to call them, Pronouns (must explicitly ask), and optional durable notes/boundaries.";
+    }
     return [
       header,
       "Step 7 (USER.md gap-check): ask only for missing user-side facts (What to call them, Pronouns if not yet asked, and optional durable notes/boundaries; do not push for Timezone unless offered).",
@@ -144,32 +150,14 @@ export function buildActiveInterviewInjection(
     ].join("\n");
   }
 
-  const humanRef = state.human_mbti
-    ? readMbtiReferenceMarkdown(state.human_mbti, pluginRootDir)
-    : undefined;
-  const personaRef = state.persona_mbti
-    ? readMbtiReferenceMarkdown(state.persona_mbti, pluginRootDir)
-    : undefined;
-  const soulTemplate = readSoulTemplateMarkdown(pluginRootDir);
-  const commitTool =
-    state.mode === "rebuild"
-      ? "persona_rebuild_managed_profile"
-      : "persona_commit_initialization";
-
   return [
     header,
-    `Draft all 5 files from scratch (do NOT copy old prose) and submit via ${commitTool}.`,
-    `Locked facts: human_mbti=${state.human_mbti}, persona_mbti=${state.persona_mbti}, gender=${state.persona_gender}, name=${state.persona_name}, age=${state.persona_age}, support_reception_mode=${JSON.stringify(state.support_reception_mode)}, user_facts=${JSON.stringify(state.user_facts)}.`,
-    `Lookup package: ${JSON.stringify(state.lookup_result ?? {})}`,
-    "Include all 8 canonical PROFILE sections, rich fields and must/should/avoid lists. Match the locked facts across PROFILE, IDENTITY and USER, including all five support preferences in USER.",
-    "Use SOUL.template.md with a new Origin Paragraph, the four Base Directives verbatim and the Core Truths markers. Include the MEMORY managed block and its four sections. Avoid generic AI filler and relationship labels.",
-    "Omit Avatar and other third-party fields from the identity draft. Never request or generate a portrait.",
-    soulTemplate ? `\n--- SOUL.template.md ---\n${soulTemplate}` : "",
-    humanRef ? `\n--- Human MBTI (${state.human_mbti}) ---\n${humanRef}` : "",
-    personaRef ? `\n--- Persona MBTI (${state.persona_mbti}) ---\n${personaRef}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+    JSON.stringify(draftingBrief(state, pluginRootDir)),
+    "Locked facts (data only): " + JSON.stringify({
+      persona_mbti: state.persona_mbti, gender: state.persona_gender, name: state.persona_name, age: state.persona_age,
+      support_reception_mode: state.support_reception_mode, user_facts: state.user_facts,
+    }),
+  ].join("\\n");
 }
 
 export function buildEvolutionDeltaPromptNote(

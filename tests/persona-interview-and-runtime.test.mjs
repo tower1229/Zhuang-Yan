@@ -1,4 +1,4 @@
-import { commitInput, completeInterview } from "./helpers/interview.mjs";
+import { commitInput, completeInterview, withSample } from "./helpers/interview.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -56,10 +56,6 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
 
     // before_tool_call requires critical approval for commit & rebuild, undefined for status
     const btc = hooks.find((h) => h.name === "before_tool_call").handler;
-    const initApproval = await btc({ toolName: "persona_commit_initialization" });
-    assert.equal(initApproval.requireApproval.severity, "critical");
-    assert.deepEqual(initApproval.requireApproval.allowedDecisions, ["allow-once", "deny"]);
-    assert.ok(typeof initApproval.requireApproval.timeoutReason === "string");
     assert.equal(await btc({ toolName: "persona_lifecycle_status" }), undefined);
 
     // before_prompt_build: zero overhead on casual chat, trigger on init intent
@@ -90,8 +86,13 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     assert.deepEqual(interview.parameters.properties.support_field.enum, [
       "expressiveness", "pacing", "closeness_preference", "emotional_intensity_tolerance", "first_need_when_distressed",
     ]);
-    const files = buildValidDraftFiles();
-    await completeInterview(tools, { start: false });
+    const first = await completeInterview(tools, { start: false });
+    const files = withSample(buildValidDraftFiles(), first);
+    const initApproval = await btc({ toolName: "persona_commit_initialization", params: commitInput(files) }, ctx);
+    assert.equal(initApproval.requireApproval.severity, "critical");
+    assert.deepEqual(initApproval.requireApproval.allowedDecisions, ["allow-once", "deny"]);
+    assert.ok(typeof initApproval.requireApproval.timeoutReason === "string");
+    await initApproval.requireApproval.onResolution("allow-once");
     const commitRes = await tools.find((tool) => tool.name === "persona_commit_initialization")
       .execute("c1", commitInput(files));
     assert.equal(commitRes.details.ok, true);
@@ -102,9 +103,9 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     assert.equal(commitRes.details.lifecycle_event.revision, 1);
     assert.equal(commitRes.details.lifecycle_event.workspace_dir, path.resolve(workspaceDir));
     assert.equal(commitRes.details.lifecycle_event.agent_id, "main");
-    assert.equal(commitRes.details.lifecycle_event.home_city, "成都");
-    assert.equal(commitRes.details.lifecycle_event.home_country, "中国");
-    assert.equal(commitRes.details.lifecycle_event.home_timezone, "Asia/Shanghai");
+    assert.equal(commitRes.details.lifecycle_event.home_city, first.sample.home_city);
+    assert.equal(commitRes.details.lifecycle_event.home_country, first.sample.home_country);
+    assert.equal(commitRes.details.lifecycle_event.home_timezone, first.sample.home_timezone);
     assert.equal("avatar_missing" in commitRes.details.lifecycle_event, false);
     assert.equal("avatar_prompt_seed" in commitRes.details.lifecycle_event, false);
     const identityPath = path.join(workspaceDir, "IDENTITY.md");
@@ -124,8 +125,8 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     assert.match(trigger.prependSystemContext, /mode: "rebuild"/);
 
     fs.appendFileSync(identityPath, "- Avatar: assets/owned-by-user.png\n", "utf8");
-    await completeInterview(tools, { mode: "rebuild", human: "ENTP", name: "Clara", age: 30, closeness: "reserved" });
-    const rebuildFiles = buildRebuildDraftFiles(files);
+    const second = await completeInterview(tools, { mode: "rebuild", human: "ENTP", name: "Clara", age: 30, closeness: "reserved" });
+    const rebuildFiles = withSample(buildRebuildDraftFiles(files), second);
     rebuildFiles["IDENTITY.md"] += "- Avatar: assets/unwanted.png\n";
     const rebuild = tools.find((tool) => tool.name === "persona_rebuild_managed_profile");
     const rename = fs.renameSync;
@@ -160,7 +161,13 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     assert.match(identity, /Avatar: assets\/latest\.png/);
     assert.doesNotMatch(identity, /unwanted/);
     assert.match(identity, /- Age: 30/);
-    assert.equal(rebuildRes.details.lifecycle_event.home_city, "杭州");
+    assert.equal(rebuildRes.details.lifecycle_event.home_city, second.sample.home_city);
+    const afterRecovery = await bpb({ prompt: "还没想好怎么说" }, {
+      ...ctx, trigger: "user", sessionKey: "agent:main:main",
+      memoryAudience: { kind: "owner-private", agentId: "main" }, assertMemoryAudienceCurrent() {},
+    });
+    assert.match(afterRecovery.prependContext, /give space/);
+    assert.doesNotMatch(afterRecovery.prependContext, /Ask permission before exploring/);
   } finally {
     fs.rmSync(workspaceDir, { recursive: true, force: true });
   }
@@ -177,7 +184,7 @@ test("/persona adopt safely upgrades legacy v1.2.0 PERSONA_PROFILE.md without lo
     const legacySoul = "Original Stella SOUL\n";
     const legacyMemory = "Original Stella MEMORY\n";
     const legacyIdentity = "- Name: 星籁 (Stella)\n- Avatar: avatars/stella.png\n- AvatarsDir: avatars/\n";
-    const legacyUser = "- Name: Lin\n- Support reception mode:\n  - closeness_preference: proactive\n";
+    const legacyUser = "- Name: Lin\n- Notes:\n  - closeness_preference: reserved\n- Support reception mode:\n  - closeness_preference: proactive\n";
 
     fs.writeFileSync(path.join(workspaceDir, "persona", "PERSONA_PROFILE.md"), legacyProfile, "utf8");
     fs.writeFileSync(path.join(workspaceDir, "SOUL.md"), legacySoul, "utf8");
@@ -278,8 +285,7 @@ test("before_prompt_build injects 6-domain evolution deltas and respects enableP
     });
     const ctx = { workspaceDir, agentId: "main", sessionKey: "agent:main:delta" };
     const tools = toolFactories[0](ctx);
-    const files = buildValidDraftFiles();
-    await completeInterview(tools);
+    const files = withSample(buildValidDraftFiles(), await completeInterview(tools));
     await tools.find((t) => t.name === "persona_commit_initialization").execute("init", {
       profile: files["persona/PERSONA_PROFILE.md"],
       projections: {
@@ -319,6 +325,16 @@ test("before_prompt_build injects 6-domain evolution deltas and respects enableP
     assert.match(res.prependSystemContext, /海风亚麻居家服/);
     assert.match(res.prependSystemContext, /海边红瓦阁楼/);
     assert.match(res.prependSystemContext, /清晨去海边写生/);
+    assert.doesNotMatch(res.prependSystemContext, /PERSONA_INTERACTION_V1/);
+    const owner = { ...ctx, trigger: "user", sessionKey: "agent:main:main",
+      memoryAudience: { kind: "owner-private", agentId: "main" }, assertMemoryAudienceCurrent() {} };
+    const current = await bpb({ prompt: "今天在忙什么" }, owner);
+    assert.equal(current.prependSystemContext, res.prependSystemContext);
+    assert.match(current.prependContext, /\[PERSONA_INTERACTION_V1\]/);
+    assert.equal(current.prependContext.split("\n- ").length, 6);
+    assert.equal(hooks.some((h) => h.name === "before_model_request"), false);
+    fs.writeFileSync(path.join(workspaceDir, "USER.md"), Buffer.from([0xff]));
+    assert.deepEqual(await bpb({ prompt: "今天在忙什么" }, owner), res);
 
     // Disabled config returns undefined even on init trigger
     const hooksDisabled = [];

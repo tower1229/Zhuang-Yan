@@ -1,29 +1,26 @@
 import path from "node:path";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/core";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { parseClosenessPreference } from "../contracts/support_reception";
+import { parseSupportReceptionBlock } from "../contracts/support_reception";
 import { PERSONA_LIFECYCLE_EVENT_PROTOCOL } from "../plugin_metadata";
 import { validateProfile } from "../quality/profile_validation";
 import {
-  draftDigest,
-  listExistingWorkspaceTargets,
   planInitialization,
   readTextFileIfExists,
+  readWorkspaceUser,
   resolveWorkspaceFilePath,
 } from "../profile/workspace_files";
 import { projectWorkspace } from "./workspace_projection";
-import { LlmCompleteRuntimeLike, runPersonaQualityGate } from "../quality/quality_gate";
+import { reviewDraft, type DraftRequest } from "./draft_review";
 import type {
   CommitEffectResult,
   PersonaStateStore,
   PrepareEffectResult,
 } from "../storage/persona_state_store";
 import type {
-  InterviewSessionState,
   PendingInitialization,
   PersonaContractV1,
   PersonaLifecycleEventV2,
-  PersonaWorkspaceDraftFiles,
   StoredPersonaRecordV2,
 } from "../types/persona_contract";
 
@@ -173,95 +170,28 @@ export class PersonaLifecycleService {
     });
   }
 
-  async commitOrRebuildProfile(params: {
-    workspaceDir: string;
-    agentId: string;
-    sessionKey: string;
-    isRebuild: boolean;
-    files: PersonaWorkspaceDraftFiles;
-    interview: InterviewSessionState;
-    llmRuntime?: LlmCompleteRuntimeLike;
-    enableLlmQualityReview: boolean;
-    llmReviewTimeoutMs: number;
-  }): Promise<Record<string, unknown>> {
+  async preflightDraft(params: DraftRequest) {
+    return this.workspaceQueue.enqueue(this.scopeKey(params.workspaceDir, params.agentId), async () => {
+      // No utility-model calls, retained writes or projections during preflight.
+      const check = await reviewDraft(this.stateStore, { ...params, enableLlmQualityReview: false });
+      if (!check.ok) return check;
+      return { ok: true as const, warnings: check.kind === "draft" ? check.gate.warnings : [] };
+    });
+  }
+
+  async commitOrRebuildProfile(params: DraftRequest): Promise<Record<string, unknown>> {
     const { workspaceDir, agentId, isRebuild, files } = params;
 
     return this.workspaceQueue.enqueue(this.scopeKey(workspaceDir, agentId), async () => {
-      const current = await this.getRecord(workspaceDir, agentId);
-      const mode = isRebuild ? "rebuild" : "init";
-      if (current?.pending_initialization) {
-        const plan = current.pending_initialization;
-        if (plan.interview.id !== params.interview.interview_id ||
-            plan.mode !== mode || plan.draft_digest !== draftDigest(files)) {
-          return { ok: false, code: "projection_pending", reason: "Retry the approved draft or run /persona recover." };
-        }
-        return this.finishInitialization(workspaceDir, current);
-      }
-      if (current?.managed && !isRebuild) return { ok: false, code: "already_managed" };
-
-      const checkTargets = () => {
-        const newTargets = listExistingWorkspaceTargets(workspaceDir)
-          .filter((name) => !params.interview.existing_targets.includes(name));
-        if (newTargets.length) {
-          return {
-            ok: false, code: "overwrite_confirmation_required", new_targets: newTargets,
-            reason: "Restart the interview and confirm the updated overwrite scope.",
-          };
-        }
-      };
-      const unconfirmed = checkTargets();
-      if (unconfirmed) return unconfirmed;
-
-      let previousSnapshot = isRebuild && current
-        ? await this.stateStore.snapshotForRecord(current)
-        : undefined;
-
-      if (isRebuild && !previousSnapshot) {
-        const diskProfile = readTextFileIfExists(
-          resolveWorkspaceFilePath(workspaceDir, "persona/PERSONA_PROFILE.md"),
-        );
-        const diskSoul = readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, "SOUL.md"));
-        const diskMemory = readTextFileIfExists(
-          resolveWorkspaceFilePath(workspaceDir, "MEMORY.md"),
-        );
-        if (diskProfile || diskSoul || diskMemory) {
-          previousSnapshot = {
-            profile_text: diskProfile ?? "",
-            soul_text: diskSoul ?? "",
-            memory_text: diskMemory ?? "",
-          };
-        }
-      }
-
-      const gate = await runPersonaQualityGate({
-        files,
-        previousSnapshot,
-        interview: params.interview,
-        isRebuild,
-        llmRuntime: params.llmRuntime,
-        enableLlmQualityReview: params.enableLlmQualityReview,
-        llmReviewTimeoutMs: params.llmReviewTimeoutMs,
-        agentId,
-      });
-
-      if (!gate.ok || !gate.contract) {
-        return {
-          ok: false,
-          code: "quality_gate_failed",
-          errors: gate.errors,
-          warnings: gate.warnings,
-          llm_reviewed: gate.llm_reviewed,
-        };
-      }
-
-      // The optional model review may have yielded while new files appeared.
-      const changed = checkTargets();
-      if (changed) return changed;
-
+      const check = await reviewDraft(this.stateStore, params);
+      if (!check.ok) return check;
+      if (check.kind === "resume") return this.finishInitialization(workspaceDir, check.record);
+      const { gate, mode } = check;
       const write = {
         workspaceDir,
         agentId,
         contract: gate.contract,
+        sample: params.interview.sample,
         projection: planInitialization(workspaceDir, files, mode, {
           session_key: params.sessionKey,
           id: params.interview.interview_id,
@@ -363,9 +293,8 @@ export class PersonaLifecycleService {
 
       const { contract, errors, parseWarnings } = validateProfile(rawProfile, "legacy");
       if (!contract.soul.closeness_preference) {
-        const userText = readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, "USER.md"));
-        const match = userText?.match(/-\s*closeness_preference:\s*([a-z_]+)/i);
-        const fromUser = parseClosenessPreference(match?.[1]);
+        const userText = readWorkspaceUser(workspaceDir).text;
+        const fromUser = userText && parseSupportReceptionBlock(userText).preferences.closeness_preference;
         if (fromUser) {
           contract.soul.closeness_preference = fromUser;
         }

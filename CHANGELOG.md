@@ -2,7 +2,25 @@
 
 All notable repository-level changes to this project are documented in this file.
 
-## [2.0.0] - 2026-12-26
+## [Unreleased]
+
+**2.0.0 发布候选** · 适用 OpenClaw `>=2026.12.21`。从独立 Skill 升级的用户先阅读[安装、接管和恢复](docs/release-and-install.md)。已受管的用户直接更新插件，保留原 Agent 和工作区。无需重做问卷。
+
+### 本次更新
+
+- 发布包附带变更记录。限定测试宿主的解析器、路径匹配和 npm 版本，增加加载验证。插件继续使用宿主 SDK，无新增运行时依赖。
+- 重排[文档入口](docs/README.md)、安装、访谈与行为测评。补齐[中文接入指南](docs/protocols/interaction-preferences/v1/guide.zh-CN.md)、独立示例、文件摘要和离线互通检查。
+- 支持 [Interaction Preferences v1](./docs/protocols/interaction-preferences/v1/README.md)。初始化与重建逐项核对五个答案，起草、可选审校和受管私聊复用同一组动作规则。手改 USER 后下次合格私聊生效，保留现有人物、审批与恢复流程。
+- 初始化完成后，庄颜自动为本人私聊应用五项接收偏好。已有受管档案直接生效，无需额外授权。新增默认开启的 `enableInteractionPreferences`，可单独停用逐轮偏好。兼容已授予最终请求权限的环境和专用设备限制。保留宿主权限、身份核验、建档审批与问候授权边界。
+- 增加动机、代价、决策、冲突与表达方式的约束抽样和三次历史去重。将用户接收偏好与人物本性分开，移除预设授权要求。
+- 新增 `--region`、`--global` 和重名地区选择。默认优先采用已确认的用户时区。Step 8 的 `drafting` 从长字符串改为结构化对象，类型长文可按需分页加载。
+- 预检分章节反馈重复片段，提示相似的支持顺序和保留的外观字段。旧档案保持原样。
+- 使用离线城市库和程序化加权抽样。在同一工作区和 Agent 下避开最近三次提交的人格素材。用户可通过 /persona init --city CN/成都 指定城市。
+- 要求独立的人物来历和原创 SOUL 正文，预检核对抽样事实、档案版本与用户信息边界。
+- Step 8 同轮返回起草合同，插件直接分页提供内置资料。新增只读草稿预检，在人工审批前自动拦截不合格草稿，审批后复验。
+- 记录审批取消、拒绝与超时，拦截并发重复申请。新增 `/persona resume`，旧版未绑定采访可保留回答并重新确认覆盖范围。
+
+### 2.0.0 原生插件基础（2026-12-26）
 
 - **OpenClaw >=2026.12.21 原生插件彻底重构（Node >=24，原生兼容 Windows / Linux / WSL）**：使用 `definePluginEntry`（`openclaw/plugin-sdk/core`）构建 `persona-plugin` v2.0，零第三方运行时依赖，移除全部 v1.x 磁盘邮箱、250ms 轮询、POSIX 权限假设与历史同步/发布脚本。
 - 预提交、回执提交和工具钩子统一检查补丁结果，防止清空必填列表。可选审校明确拒绝时阻止提交，无法判读时给出降级警告。
