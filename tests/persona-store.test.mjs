@@ -248,13 +248,21 @@ test("prepareEffect returns already_committed without creating orphan receipts, 
   assert.deepEqual(await restarted.getRecord(replay.workspaceDir), afterBounded);
 });
 
-test("Windows path variants normalize to the exact same scopeKey", () => {
+test("scope keys collapse native path aliases but keep agents and distinct paths isolated", () => {
   const stateStore = new PersonaStateStore(createInMemoryKeyedStoreV2());
-  const k1 = stateStore.scopeKey("C:\\Users\\Alice\\Workspace\\", "main");
-  const k2 = stateStore.scopeKey("c:/users/alice/workspace", "main");
-  const k3 = stateStore.scopeKey("C:\\Users\\Alice\\Workspace", "main");
-  assert.equal(k1, k2);
-  assert.equal(k2, k3);
+  const windows = process.platform === "win32";
+  const workspace = windows ? "C:\\Users\\Alice\\Workspace" : "/home/alice/Workspace";
+  const aliases = windows
+    ? ["C:\\Users\\Alice\\Workspace\\", "c:/users/alice/workspace", "C:/Users/Alice/tmp/../Workspace"]
+    : ["/home/alice/Workspace/", "/home/alice/./Workspace", "/home/alice/tmp/../Workspace"];
+  const key = stateStore.scopeKey(workspace, "main");
+  for (const alias of aliases) assert.equal(stateStore.scopeKey(alias, "main"), key, alias);
+  assert.notEqual(stateStore.scopeKey(workspace, "other"), key);
+  assert.notEqual(stateStore.scopeKey(workspace + "-other", "main"), key);
+  if (!windows) {
+    assert.notEqual(stateStore.scopeKey("/home/alice/workspace", "main"), key);
+    assert.notEqual(stateStore.scopeKey("/home/alice\\Workspace", "main"), key);
+  }
 });
 
 test("prepareEffect, commitEffect, and applyDirectEffect enforce unmanaged, expectedRevision, expiry, correlation, and stale-revision guards", async () => {
