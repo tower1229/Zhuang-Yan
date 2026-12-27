@@ -1,8 +1,18 @@
 # Changelog
 
+## Unreleased · choice-only onboarding
+
+- The chat model supplies a compact `portrait` after confirmation. The plugin renders and validates five managed files, then requests host approval. Existing avatars stay in place.
+
+- Choose the recommended or a different MBTI partner. Confirm the preview after zero to two situational preferences. Keep or clear existing defaults when rebuilding.
+- The interview tool accepts the current question and literal choice. The v1 USER block remains readable, including existing five-field profiles. The profile, location and host approval checks remain in force.
+
 All notable repository-level changes to this project are documented in this file.
 
 ## [Unreleased]
+
+- Verify city, country, subdivision and timezone at sampling, draft review, legacy adoption and relocation. Existing v1 patch digests remain unchanged.
+- Export stable city IDs for Her and Stella-Selfie. Keep a previous home's environment associated with its original city until an environment update.
 
 **2.0.0 发布候选** · 适用 OpenClaw `>=2026.12.21`。从独立 Skill 升级的用户先阅读[安装、接管和恢复](docs/release-and-install.md)。已受管的用户直接更新插件，保留原 Agent 和工作区。无需重做问卷。
 

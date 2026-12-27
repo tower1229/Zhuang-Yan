@@ -3,6 +3,7 @@ import { isPlainRecord } from "../lib/guards";
 import { ALLOWED_PATCH_TYPES } from "../plugin_metadata";
 import type { PersonaPatchType, PersonaPatchV1 } from "../types/persona_contract";
 import { validateWorldRhythmConstraints } from "./rhythm";
+import { invalidRelocation, relocationHome } from "./home";
 
 export { applyPersonaPatchToContract } from "./apply_patch";
 export { validateWorldRhythmConstraints } from "./rhythm";
@@ -141,5 +142,6 @@ export function validatePersonaPatchV1(value: unknown): PatchValidationResult {
     return invalid(`${type} must specify at least one non-empty field`);
   }
   const patch = { type, ...fields } as PersonaPatchV1;
+  if (patch.type === "relocation" && !relocationHome(patch)) return invalid(invalidRelocation);
   return { ok: true, patch, digest: computePatchDigest(patch) };
 }

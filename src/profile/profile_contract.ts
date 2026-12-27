@@ -23,6 +23,10 @@ export function buildPersonaContractFromProfile(parsed: ParsedPersonaProfile): P
   const homeCountry = asString(meta?.home_country);
   const homeTimezone = asString(meta?.home_timezone);
   if (homeCity) contract.identity.home_city = homeCity;
+  const homeArea = asString(meta?.home_area);
+  const homeCityId = asString(meta?.home_city_id);
+  if (homeArea) contract.identity.home_area = homeArea;
+  if (homeCityId) contract.identity.home_city_id = homeCityId;
   if (homeCountry) contract.identity.home_country = homeCountry;
   if (homeTimezone) contract.identity.home_timezone = homeTimezone;
 
@@ -33,6 +37,8 @@ export function buildPersonaContractFromProfile(parsed: ParsedPersonaProfile): P
   if (livingStyle) contract.identity.living_style = livingStyle;
   if (occupationStyle) contract.identity.occupation_style = occupationStyle;
   if (baseEnvironment) contract.identity.base_environment = baseEnvironment;
+  const environmentCity = asString(identity?.base_environment_city_id);
+  if (environmentCity) contract.identity.base_environment_city_id = environmentCity;
   contract.identity.common_zones = asList(identity?.common_zones);
   contract.identity.routine_context = asList(identity?.routine_context);
 

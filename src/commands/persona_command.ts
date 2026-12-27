@@ -118,20 +118,7 @@ function createPersonaCommandHandler(deps: {
         existingTargets,
       });
       if (!result.ok || !result.state) return { text: result.message };
-      if (result.state.step === 0) {
-        return {
-          text:
-            language === "en"
-              ? `Persona ${mode} ready (Step 0). Existing targets found: ${existingTargets.join(", ")}. Confirm that SOUL.md, MEMORY.md, USER.md, and persona/PERSONA_PROFILE.md may be rewritten (IDENTITY.md will only patch managed fields and keep Avatar:). Reply "confirm" to begin Step 1.`
-              : `人格${mode === "rebuild" ? "重建" : "初始化"}已就绪（Step 0）。检测到现有文件：${existingTargets.join("、")}。确认后将重写 SOUL.md、MEMORY.md、USER.md 与 persona/PERSONA_PROFILE.md，并仅定点更新 IDENTITY.md 受管字段（保留 Avatar 等第三方字段）。请回复“确认”开始 Step 1。`,
-        };
-      }
-      return {
-        text:
-          language === "en"
-            ? "Persona initialization started (Step 1). What is your MBTI type? (e.g., INTJ, ENFP, INFJ)"
-            : "人格初始化已启动（Step 1）：你的 MBTI 类型是什么？（例如 INTJ、ENFP、INFJ）",
-      };
+      return { text: result.message };
     }
 
     if (subcommand === "adopt" || subcommand === "import") {

@@ -22,13 +22,17 @@ test("Step 8 delivers the actual templates in-turn and limits reference reads to
   assert.deepEqual(drafting.sample, last.details.state.sample);
   assert.match(drafting.rules.join(), /Do not read.*prior PROFILE/);
   assert.match(drafting.memory, /## 4. Stable Shared Context/);
-  assert.match(drafting.user, /- Timezone: Asia\/Shanghai/);
-  assert.match(drafting.user, /- first_need_when_distressed: clarity_first/);
-  assert.equal(drafting.memory_guidance.length, 5);
+  assert.match(drafting.user, /- Timezone: *\n/);
+  assert.match(drafting.user, /- first_need_when_distressed: emotion_first/);
+  assert.equal(drafting.memory_guidance.length, 2);
   const injected = await app.hooks.get("before_prompt_build")({ prompt: "continue" }, ctx);
-  for (const rule of drafting.memory_guidance) assert.ok(injected.prependSystemContext.includes(rule));
+  for (const rule of drafting.memory_guidance) assert.ok(!injected.prependSystemContext.includes(rule));
+  assert.match(injected.prependSystemContext, /persona_commit_initialization directly.*portrait/);
+  assert.doesNotMatch(injected.prependSystemContext, /Support reception mode|\$\{persona_origin_paragraph\}/);
   assert.doesNotMatch(injected.prependSystemContext, /PERSONA_INTERACTION_V1/);
-  assert.match(drafting.submit.join(), /preflight/);
+  assert.match(drafting.submit.join(), /portrait.*preflight/);
+  assert.doesNotMatch(drafting.submit.join(), /draft:|projections|preflight',/);
+  assert.ok(drafting.memory.startsWith("<!-- PERSONA-SKILL:MEMORY:BEGIN -->"));
   assert.match(drafting.submit.join(), /persona_commit_initialization/);
   assert.ok((await read("soul_template")).text.startsWith(drafting.soul_template));
   assert.ok(JSON.stringify(drafting).length < 9000);
@@ -65,12 +69,12 @@ test("preflight and direct write hooks reject bad drafts without approval, only 
   const before = await stores.interviewStore.entries();
   for (const [target, text, error] of [
     ["SOUL.md", "bad template", /Base Directives/],
-    ["USER.md", files["USER.md"].replace("Asia/Shanghai", "Asia/Shanghai (GMT+8)"), /Timezone conflicts/],
-    ["USER.md", files["USER.md"].replace("pacing: medium", "pacing: fast"), /pacing conflicts/],
-    ["USER.md", files["USER.md"].replace("pacing: medium", "pacing: fast\n  - pacing: medium"), /duplicate_field/],
-    ["USER.md", files["USER.md"].replace("pacing: medium", "version: 2\n  - pacing: medium"), /invalid_version/],
-    ["USER.md", files["USER.md"].replace("  - pacing: medium\n", ""), /missing or invalid .*pacing/],
-    ["USER.md", files["USER.md"].replace("pacing: medium", "PACING: MEDIUM"), /noncanonical/],
+    ["USER.md", files["USER.md"].replace("- Timezone:", "- Timezone: Asia/Shanghai"), /Timezone conflicts/],
+    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "closeness_preference: reserved"), /closeness_preference conflicts/],
+    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "closeness_preference: reserved\n  - closeness_preference: respectful"), /duplicate_field/],
+    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "version: 2\n  - closeness_preference: respectful"), /invalid_version/],
+    ["USER.md", files["USER.md"].replace("  - closeness_preference: respectful\n", ""), /closeness_preference conflicts/],
+    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "CLOSENESS_PREFERENCE: RESPECTFUL"), /noncanonical/],
   ]) {
     const params = commitInput({ ...files, [target]: text });
     const result = await check(params);
@@ -156,8 +160,9 @@ test("legacy interview needs explicit rebinding and fresh consent, keeps answers
   assert.ok(resumed.workspace_key && resumed.interview_id);
   assert.equal(resumed.persona_name, "Iris");
   assert.equal((await advance({
-    action: "set_support_mode_field", support_field: "first_need_when_distressed", support_value: "mixed",
-  })).state.step, 7);
+    action: "choose", question: "first_need_when_distressed", choice: "C",
+  })).state.step, 6);
+  assert.equal((await advance({ action: "choose", question: "expressiveness", choice: "D" })).state.step, 7);
   assert.equal((await loaded.cmd("resume --confirm-overwrite")).ok, false);
 });
 

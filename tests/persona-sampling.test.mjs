@@ -18,14 +18,14 @@ test("the offline catalog resolves a real tuple, rejects ambiguity and relaxes o
   const rows = require("../assets/cities.json");
   const mainland = rows.filter(([country]) => country === "CN");
   assert.equal(mainland.length, 31);
-  assert.ok(mainland.flatMap((row) => row[3]).length > 650);
+  assert.equal(mainland.flatMap((row) => row[4]).length, 694);
   assert.deepEqual(home, { country_code: "CN", city_source: "explicit", home_area: "广东省", home_city: "深圳", home_country: "中国", home_timezone: "Asia/Shanghai" });
   assert.equal(lookupCity("芒市", "zh").home_city, "芒市");
   assert.equal(lookupCity("US/Springfield", "en"), undefined);
   assert.equal(lookupCity("CN/Atlantis", "en"), undefined);
   assert.equal(lookupCity("GB/London", "en").home_timezone, "Europe/London");
   const host = { locale: "zh-CN", timeZone: "Asia/Shanghai" };
-  const cities = mainland.flatMap((row) => row[3]);
+  const cities = mainland.flatMap((row) => row[4].map(([city]) => city));
   assert.equal(drawCity(cities.filter((name) => name !== "深圳"), "zh", host).home_city, "深圳");
   const excluded = ["深圳市", ...cities.filter((city) => city !== "深圳" && city !== "北京"), "北京"];
   assert.equal(drawCity(excluded, "zh", host).home_city, "北京");
@@ -136,10 +136,12 @@ test("matching but forged facts, omitted anchors, personal notes and mechanical 
   const { boot, stores, ctx } = fixture(t);
   const app = boot();
   const state = await completeInterview(app.tools);
+  state.user_facts.name = "Lin";
   state.user_facts.notes = "周五晚上去复诊调整牙套";
   await stores.interviewStore.register("interview:" + ctx.sessionKey, state);
   const check = (files) => app.execute(advance, { action: "preflight", draft: commitInput(files) });
   const files = withSample(buildValidDraftFiles(), state);
+  files["USER.md"] = files["USER.md"].replace("Name:", "Name: Lin");
   const forged = withSample(buildValidDraftFiles(), { sample: { ...state.sample,
     home_city: "Other", home_country: "Elsewhere", home_timezone: "Other/Place",
     occupation: "other", environment: "other", aesthetic: "other", hobbies: ["other", "other"],
@@ -251,6 +253,6 @@ test("external appearance is preserved and flagged on rebuild without exposing i
   assert.match(result.warnings.join(), /外观/);
   const context = await app.hooks.get("before_prompt_build")({ prompt: "你好" }, { workspaceDir: ctx.workspaceDir, agentId: "main" });
   assert.match(context.prependSystemContext, /Never treat historical permission/);
-  assert.equal((await app.cmd("status")).last_draw.source, "user_timezone");
+  assert.notEqual((await app.cmd("status")).last_draw.source, "user_timezone", "skipped profile has no user timezone");
   assert.match(fs.readFileSync(file("IDENTITY.md"), "utf8"), /private detail/);
 });

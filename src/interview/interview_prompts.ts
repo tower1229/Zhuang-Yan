@@ -1,5 +1,6 @@
 import { draftingBrief } from "./drafting";
-import { nextMissingSupportField, parseSupportReceptionBlock, SUPPORT_MODE_VALUES } from "../contracts/support_reception";
+import { interviewMenu, renderMenu } from "./choices";
+import { parseSupportReceptionBlock } from "../contracts/support_reception";
 import { readWorkspaceUser } from "../profile/workspace_files";
 import type {
   InterviewSessionState,
@@ -62,7 +63,7 @@ export function inspectUserMdGaps(workspaceDir: string): UserMdGapInspection {
   checkField("What to call them", /^- (?:\*\*)?What to call them:(?:\*\*)?[ \t]*(.*)$/m);
   checkField("Pronouns", /^- (?:\*\*)?Pronouns:(?:\*\*)?[ \t]*(.*)$/m);
   const timezone = checkField("Timezone", /^- (?:\*\*)?Timezone:(?:\*\*)?[ \t]*(.*)$/m);
-  if (!nextMissingSupportField(parseSupportReceptionBlock(raw).preferences)) {
+  if (parseSupportReceptionBlock(raw).diagnostic === "ok") {
     present.push("Support reception mode");
   } else {
     missing.push("Support reception mode");
@@ -73,91 +74,32 @@ export function inspectUserMdGaps(workspaceDir: string): UserMdGapInspection {
 export function buildActiveInterviewInjection(
   state: InterviewSessionState,
   pluginRootDir: string,
-  workspaceDir?: string,
+  _workspaceDir?: string,
 ): string {
   const lang = state.interview_language === "en" ? "English" : "Chinese (中文)";
   const header = `[PERSONA_INTERVIEW_V2 mode=${state.mode} step=${state.step} language=${lang}]`;
 
-  if (state.step === 0) {
-    return [
-      header,
-      `Existing targets detected: ${state.existing_targets.join(", ")}.`,
-      "Disclose that SOUL.md, MEMORY.md, USER.md, and persona/PERSONA_PROFILE.md will be rewritten while IDENTITY.md will only patch managed fields (preserving Avatar:), then wait for explicit user confirmation.",
-      'Once the user responds, call persona_interview_advance({ action: "confirm_overwrite", confirmed: true|false }).',
-    ].join("\n");
-  }
+  const menu = interviewMenu(state);
+  if (menu) return [
+    header,
+    "One menu per turn. Pass only the user's literal current option to persona_interview_advance with action choose, question " + menu.question + " and choice. Never infer a choice, combine questions or fill in missing answers. Return the next menu verbatim and wait.",
+    renderMenu(state),
+  ].join("\n");
 
-  if (state.step === 1) {
-    return [
-      header,
-      "Ask ONLY Step 1: the human user's MBTI type (e.g., INTJ, ENFP). One question only, matching the locked interview language.",
-      'After the user answers, call persona_interview_advance({ action: "set_human_mbti", human_mbti }).',
-    ].join("\n");
-  }
-
-  if (state.step === 2 || state.step === 3) {
-    return [
-      header,
-      `Locked human_mbti=${state.human_mbti}; deterministic recommended persona_mbti=${state.persona_mbti}.`,
-      "Ask ONLY Step 2: the persona's gender (A. Male / B. Female in the locked language).",
-      'After the user answers, call persona_interview_advance({ action: "set_gender", gender: "Male"|"Female" }).',
-    ].join("\n");
-  }
-
-  if (state.step === 4) {
-    return [
-      header,
-      `Present Step 3 confirmation (human_mbti=${state.human_mbti} -> persona_mbti=${state.persona_mbti}; reason: ${state.lookup_result?.reason ?? ""}) without asking whether to accept, then immediately offer 3 English name candidates matching gender=${state.persona_gender}.`,
-      'When the user chooses a name, call persona_interview_advance({ action: "set_name", persona_name }).',
-    ].join("\n");
-  }
-
-  if (state.step === 5) {
-    return [
-      header,
-      `Locked name=${state.persona_name}. Ask ONLY Step 5: the persona's age. Do NOT ask city, job, hobbies, or Step 6/7 questions in this turn.`,
-      'After the user answers, call persona_interview_advance({ action: "set_age", persona_age }).',
-    ].join("\n");
-  }
-
-  if (state.step === 6) {
-    const nextField = nextMissingSupportField(state.support_reception_mode) ?? "expressiveness";
-    const options = SUPPORT_MODE_VALUES[nextField].join(" / ");
-    return [
-      header,
-      `Step 6 (one question per turn): ask ONLY about support_reception_mode.${nextField} (normalized values: ${options}) in ${lang}. Do NOT bundle multiple fields or Step 7.`,
-      `After the user answers, call persona_interview_advance({ action: "set_support_mode_field", support_field: "${nextField}", support_value }).`,
-    ].join("\n");
-  }
-
-  if (state.step === 7) {
-    const gap = workspaceDir && state.overwrite_confirmed && state.existing_targets.includes("USER.md")
-      ? inspectUserMdGaps(workspaceDir)
-      : undefined;
-    let gapSummary = "No USER.md was confirmed for reading. Collect missing facts without opening existing files.";
-    if (gap?.unavailable) {
-      gapSummary = "Existing USER.md could not be checked safely. Ask for missing facts without opening the file.";
-    } else if (gap?.exists) {
-      gapSummary = `Existing USER.md gap-check: present=[${gap.present.join(", ")}], missing=[${gap.missing.join(", ")}]${gap.timezone ? ` (existing Timezone=${gap.timezone})` : ""}.`;
-    } else if (gap) {
-      gapSummary = "No existing USER.md found. Collect What to call them, Pronouns (must explicitly ask), and optional durable notes/boundaries.";
-    }
-    return [
-      header,
-      "Step 7 (USER.md gap-check): ask only for missing user-side facts (What to call them, Pronouns if not yet asked, and optional durable notes/boundaries; do not push for Timezone unless offered).",
-      gapSummary,
-      'Then call persona_interview_advance({ action: "set_user_facts", user_facts: { ... , pronouns_asked: true } }).',
-    ].join("\n");
-  }
-
+  const brief = draftingBrief(state, pluginRootDir);
+  if (brief.wait) return [header, brief.wait].join("\n");
+  const target = state.mode === "rebuild" ? "persona_rebuild_managed_profile" : "persona_commit_initialization";
+  const status = state.approval?.status;
   return [
     header,
-    JSON.stringify(draftingBrief(state, pluginRootDir)),
-    "Locked facts (data only): " + JSON.stringify({
-      persona_mbti: state.persona_mbti, gender: state.persona_gender, name: state.persona_name, age: state.persona_age,
-      support_reception_mode: state.support_reception_mode, user_facts: state.user_facts,
-    }),
-  ].join("\\n");
+    status && ["deny", "timeout", "cancelled"].includes(status)
+      ? "Last approval was " + status + " and is closed. Wait for an explicit user retry before submitting again."
+      : "The user confirmed this preview. Complete it now.",
+    "Call " + target + " directly with ONE argument named portrait. No status query, catalog search, exec, markdown drafting or extra preflight. The plugin fills the five files and validates them before requesting one-time approval.",
+    "Write original single-line prose in " + lang + ". Use the selected character and sampled details below. Include BOTH literal origin and tension in the origin paragraph. No private user details, support scripts or invented shared history. Use concrete everyday clothes with colors.",
+    "Only report completion after a successful tool result. On denied approval, stop. After success greet them naturally in one or two sentences, without listing files or settings.",
+    JSON.stringify({ sample: brief.sample, character: brief.character, identity_selection: brief.identity_selection }),
+  ].join("\n");
 }
 
 export function buildEvolutionDeltaPromptNote(

@@ -45,11 +45,14 @@ export interface PersonaContractV1 {
   schema_version: typeof PERSONA_CONTRACT_SCHEMA_VERSION;
   identity: {
     home_city?: string;
+    home_city_id?: string;
+    home_area?: string;
     home_country?: string;
     home_timezone?: string;
     living_style?: string;
     occupation_style?: string;
     base_environment?: string;
+    base_environment_city_id?: string;
     common_zones: string[];
     routine_context: string[];
   };
@@ -154,6 +157,8 @@ export interface PersonaLifecycleEventV2 {
   workspace_dir: string;
   agent_id: string;
   home_city?: string;
+  home_city_id?: string;
+  home_area?: string;
   home_country?: string;
   home_timezone?: string;
   base_environment?: string;
@@ -323,6 +328,10 @@ export interface InterviewSessionState {
   mode: "init" | "rebuild";
   step: InterviewStep;
   overwrite_confirmed: boolean;
+  preview_confirmed?: boolean;
+  saved_preferences?: Partial<SupportReceptionMode>;
+  name_batch?: number;
+  age_group?: number;
   existing_targets: string[];
   interview_language: "zh" | "en";
   human_mbti?: string;

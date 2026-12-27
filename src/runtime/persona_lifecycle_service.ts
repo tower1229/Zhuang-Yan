@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveHome } from "../geography";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/core";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { parseSupportReceptionBlock } from "../contracts/support_reception";
@@ -32,18 +33,22 @@ function buildPersonaLifecycleEvent(params: {
   contract: PersonaContractV1;
 }): PersonaLifecycleEventV2 {
   const { contract } = params;
+  // A resumed projection can predate the catalog. Never advertise its
+  // geography as verified solely because the original write was approved.
+  const identity = contract.identity;
+  const city = resolveHome(identity);
   return {
     protocol: PERSONA_LIFECYCLE_EVENT_PROTOCOL,
     action: params.action,
     revision: params.revision,
     workspace_dir: path.resolve(params.workspaceDir),
     agent_id: params.agentId,
-    ...(contract.identity.home_city ? { home_city: contract.identity.home_city } : {}),
-    ...(contract.identity.home_country ? { home_country: contract.identity.home_country } : {}),
-    ...(contract.identity.home_timezone ? { home_timezone: contract.identity.home_timezone } : {}),
-    ...(contract.identity.base_environment
-      ? { base_environment: contract.identity.base_environment }
-      : {}),
+    ...(city ? {
+      home_city: identity.home_city, home_city_id: city.id, home_area: city.area,
+      home_country: identity.home_country ?? city.country_code, home_timezone: city.timezone,
+      ...(identity.base_environment && (!identity.base_environment_city_id || identity.base_environment_city_id === city.id)
+        ? { base_environment: identity.base_environment } : {}),
+    } : {}),
     ...(contract.appearance.default_home_style
       ? { default_home_style: contract.appearance.default_home_style }
       : {}),

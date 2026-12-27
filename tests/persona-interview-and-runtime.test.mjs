@@ -79,13 +79,12 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     assert.equal(statusBefore.managed, false);
 
     const initMsg = (await personaCmd({ args: "init --en", agentId: "main", sessionKey: "agent:main:rt" })).text;
-    assert.match(initMsg, /Step 1/);
+    assert.match(initMsg, /1\. INTJ/);
 
     const tools = toolFactories[0](ctx);
     const interview = tools.find((tool) => tool.name === "persona_interview_advance");
-    assert.deepEqual(interview.parameters.properties.support_field.enum, [
-      "expressiveness", "pacing", "closeness_preference", "emotional_intensity_tolerance", "first_need_when_distressed",
-    ]);
+    assert.equal(interview.parameters.properties.choice.type, "string");
+    assert.equal(interview.parameters.properties.user_facts, undefined);
     const first = await completeInterview(tools, { start: false });
     const files = withSample(buildValidDraftFiles(), first);
     const initApproval = await btc({ toolName: "persona_commit_initialization", params: commitInput(files) }, ctx);
@@ -331,7 +330,7 @@ test("before_prompt_build injects 6-domain evolution deltas and respects enableP
     const current = await bpb({ prompt: "今天在忙什么" }, owner);
     assert.equal(current.prependSystemContext, res.prependSystemContext);
     assert.match(current.prependContext, /\[PERSONA_INTERACTION_V1\]/);
-    assert.equal(current.prependContext.split("\n- ").length, 6);
+    assert.equal(current.prependContext.split("\n- ").length, 3);
     assert.equal(hooks.some((h) => h.name === "before_model_request"), false);
     fs.writeFileSync(path.join(workspaceDir, "USER.md"), Buffer.from([0xff]));
     assert.deepEqual(await bpb({ prompt: "今天在忙什么" }, owner), res);
@@ -396,39 +395,25 @@ test("interview edge paths, session extension project/cleanup, and /persona comm
     api.config.agents.defaults.workspace = path.join(workspaceDir, "changed");
     assert.equal(ext.project({ sessionKey: sk }), undefined);
     api.config.agents.defaults.workspace = workspaceDir;
-    const declined = await runtime.interviewManager.advance(sk, { action: "confirm_overwrite", confirmed: false });
+    const declined = await runtime.interviewManager.advance(sk, { action: "choose", question: "overwrite", choice: "B" });
     assert.equal(declined.ok, true);
     assert.equal(ext.project({ sessionKey: sk }), undefined);
 
     await runtime.interviewManager.advance(sk, { action: "start", mode: "init", existingTargets: [] });
-    await runtime.interviewManager.advance(sk, { action: "set_human_mbti", human_mbti: "INTJ" });
-    await runtime.interviewManager.advance(sk, { action: "set_gender", gender: "Female" });
-    await runtime.interviewManager.advance(sk, { action: "set_name", persona_name: "Iris" });
-    assert.equal((await runtime.interviewManager.advance(sk, { action: "set_age", persona_age: 12 })).ok, false);
-    assert.equal((await runtime.interviewManager.advance(sk, { action: "set_age", persona_age: 25.5 })).ok, false);
-    await runtime.interviewManager.advance(sk, { action: "set_age", persona_age: 25 });
-    assert.equal(
-      (await runtime.interviewManager.advance(sk, {
-        action: "set_support_mode_field",
-        support_field: "expressiveness",
-        support_value: "invalid",
-      })).ok,
-      false,
-    );
-    // set_user_facts before pronouns_asked stays at step 7
-    for (const [f, v] of [
-      ["expressiveness", "low"],
-      ["pacing", "slow"],
-      ["closeness_preference", "reserved"],
-      ["emotional_intensity_tolerance", "low"],
-      ["first_need_when_distressed", "clarity_first"],
-    ]) {
-      await runtime.interviewManager.advance(sk, { action: "set_support_mode_field", support_field: f, support_value: v });
-    }
-    const still7 = await runtime.interviewManager.advance(sk, {
-      action: "set_user_facts",
-      user_facts: { name: "Lin" },
-    });
+    const choose = (question, choice) => runtime.interviewManager.advance(sk, { action: "choose", question, choice });
+    await choose("type", "INTJ");
+    await choose("partner", "A");
+    await choose("gender", "B");
+    assert.equal((await choose("name", "Unknown Name")).ok, false);
+    await choose("name", "Iris");
+    assert.equal((await choose("age_group", "12")).ok, false);
+    assert.equal((await choose("age_group", "25.5")).ok, false);
+    await choose("age_group", "D");
+    await choose("age", "25");
+    assert.equal((await choose("expressiveness", "A")).ok, false);
+    await choose("first_need_when_distressed", "D");
+    const still7 = await choose("address", "Call me Lin");
+    assert.equal(still7.ok, false);
     assert.equal(still7.state.step, 7);
     await ext.cleanup({ sessionKey: sk });
     assert.equal(ext.project({ sessionKey: sk }), undefined);

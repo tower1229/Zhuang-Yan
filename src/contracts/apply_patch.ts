@@ -1,5 +1,7 @@
 import type { PersonaContractV1, PersonaPatchV1 } from "../types/persona_contract";
 import { requiredListErrors } from "./contract_rules";
+import { resolveHome } from "../geography";
+import { invalidRelocation, relocationHome } from "./home";
 import { validateWorldRhythmConstraints } from "./rhythm";
 
 function updateStringList(
@@ -30,16 +32,9 @@ function updateStringList(
 
 function applyFields(
   contract: PersonaContractV1,
-  patch: PersonaPatchV1,
+  patch: Exclude<PersonaPatchV1, { type: "relocation" }>,
 ): PersonaContractV1 {
   const next: PersonaContractV1 = structuredClone(contract);
-
-  if (patch.type === "relocation") {
-    next.identity.home_city = patch.city.trim();
-    if (patch.country) next.identity.home_country = patch.country.trim();
-    if (patch.timezone) next.identity.home_timezone = patch.timezone.trim();
-    return next;
-  }
 
   if (patch.type === "career_change") {
     next.identity.occupation_style = patch.occupation_style.trim();
@@ -86,6 +81,7 @@ function applyFields(
   if (patch.type === "living_environment_change") {
     if (patch.base_environment) {
       next.identity.base_environment = patch.base_environment.trim();
+      next.identity.base_environment_city_id = resolveHome(next.identity)?.id;
     }
     if (patch.common_zones_remove || patch.common_zones_add) {
       next.identity.common_zones = updateStringList(
@@ -139,6 +135,18 @@ function applyFields(
 export function tryApplyPersonaPatch(contract: PersonaContractV1, patch: PersonaPatchV1):
   | { ok: true; contract: PersonaContractV1 }
   | { ok: false; reason: string } {
+  if (patch.type === "relocation") {
+    const home = relocationHome(patch);
+    if (!home) return { ok: false, reason: invalidRelocation };
+    const next = structuredClone(contract);
+    // Retain the original description for recovery and moves back home.
+    // Consumers can suppress it until a matching environment is supplied.
+    if (next.identity.base_environment) {
+      next.identity.base_environment_city_id ??= resolveHome(next.identity)?.id ?? "unverified";
+    }
+    Object.assign(next.identity, home);
+    return { ok: true, contract: next };
+  }
   const next = applyFields(contract, patch);
   const errors = requiredListErrors(next, contract);
   return errors.length ? { ok: false, reason: errors.join(", ") } : { ok: true, contract: next };

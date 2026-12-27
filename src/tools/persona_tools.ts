@@ -1,6 +1,7 @@
 import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
 import { getPersonaCapabilities } from "../contracts/capabilities";
-import { SUPPORT_MODE_ORDER } from "../contracts/support_reception";
+import { portraitSchema, renderPortrait } from "../interview/portrait";
+import { interviewMenu } from "../interview/choices";
 import { readTextFileIfExists, resolveWorkspaceFilePath } from "../profile/workspace_files";
 import { drawSample } from "../sampling/persona_sample";
 import { INTERVIEW_ACTIONS, resolveInterviewStart, type InterviewStateManager } from "../interview/interview_state";
@@ -10,7 +11,7 @@ import type { PersonaPluginRuntimeConfig } from "../plugin_metadata";
 import type { LlmCompleteRuntimeLike } from "../quality/quality_gate";
 import { buildPersonaDoctorReport } from "../runtime/persona_doctor";
 import type { PersonaLifecycleService } from "../runtime/persona_lifecycle_service";
-import type { PersonaWorkspaceDraftFiles } from "../types/persona_contract";
+import type { InterviewSessionState, PersonaWorkspaceDraftFiles } from "../types/persona_contract";
 
 function wrapToolPayload(payload: unknown) {
   return {
@@ -21,8 +22,12 @@ function wrapToolPayload(payload: unknown) {
 
 const EMPTY_PARAMETERS = { type: "object", properties: {}, additionalProperties: false } as const;
 
-export function readDraftFiles(value: unknown): PersonaWorkspaceDraftFiles {
+export function readDraftFiles(value: unknown, state?: InterviewSessionState): PersonaWorkspaceDraftFiles {
   const input = isPlainRecord(value) ? value : {};
+  if (state && input.portrait !== undefined) {
+    if (Object.keys(input).length !== 1) throw new Error("Send the portrait alone");
+    return renderPortrait(input.portrait, state);
+  }
   const projections = isPlainRecord(input.projections) ? input.projections : {};
   // Preserve the approved text exactly. The quality gate reports missing or mistyped files.
   const markdown = (text: unknown) => typeof text === "string" ? text : "";
@@ -38,8 +43,8 @@ export function readDraftFiles(value: unknown): PersonaWorkspaceDraftFiles {
 const COMMIT_FILES_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["profile", "projections"],
   properties: {
+    portrait: portraitSchema,
     profile: {
       type: "string",
       minLength: 1,
@@ -74,30 +79,20 @@ const INTERVIEW_ADVANCE_SCHEMA = {
     page: { type: "integer", minimum: 1 },
     mode: { type: "string", enum: ["init", "rebuild"] },
     language: { type: "string", enum: ["zh", "en"] },
-    confirmed: { type: "boolean" },
-    human_mbti: { type: "string" },
-    gender: { type: "string", enum: ["Male", "Female"] },
-    persona_name: { type: "string" },
-    persona_age: { type: "integer", minimum: 16, maximum: 99 },
-    support_field: {
-      type: "string",
-      enum: SUPPORT_MODE_ORDER,
-    },
-    support_value: { type: "string" },
-    user_facts: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        name: { type: "string" },
-        call_them: { type: "string" },
-        pronouns: { type: "string" },
-        pronouns_asked: { type: "boolean" },
-        timezone: { type: "string" },
-        notes: { type: "string" },
-      },
-    },
+    question: { type: "string", description: "ID of the current question." },
+    choice: { type: "string", description: "Literal displayed option ID or exact label. No free text." },
   },
 } as const;
+
+export function sampleForInterview(lifecycle: PersonaLifecycleService, workspaceDir: string, agentId: string) {
+  return async (state: import("../types/persona_contract").InterviewSessionState) => {
+    const current = await lifecycle.getRecord(workspaceDir, agentId);
+    const profile = "persona/PERSONA_PROFILE.md";
+    const legacy = !current && state.existing_targets.includes(profile)
+      ? readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, profile)) : undefined;
+    return drawSample(state, current, legacy?.match(/^- home_city:[ \t]*(.+)$/mi)?.[1]);
+  };
+}
 
 export function createPersonaTools(deps: {
   workspaceDir: string;
@@ -120,7 +115,6 @@ export function createPersonaTools(deps: {
 
   const workspaceKey = lifecycleService.scopeKey(workspaceDir, agentId);
   const handleCommit = async (isRebuild: boolean, rawParams: unknown) => {
-    const files = readDraftFiles(rawParams);
     const result = await interviewManager.commit(
       sessionKey,
       workspaceKey,
@@ -131,7 +125,7 @@ export function createPersonaTools(deps: {
         sessionKey,
         isRebuild,
         interview,
-        files,
+        files: readDraftFiles(rawParams, interview),
         llmRuntime,
         enableLlmQualityReview: runtimeCfg.enableLlmQualityReview,
         llmReviewTimeoutMs: runtimeCfg.llmReviewTimeoutMs,
@@ -178,9 +172,10 @@ export function createPersonaTools(deps: {
     },
     {
       name: "persona_interview_advance",
+      catalogMode: "direct-only",
       label: "Advance persona interview",
       description:
-        "Advance or inspect the Step 0-8 interview. Step 8 returns a structured drafting brief. Use preflight({draft: {profile, projections}}) before requesting a write.",
+        "Start or inspect the choice-only interview. choose takes the literal selected option and current question ID. Always wait for the user's explicit preview confirmation before drafting. The approved portrait tool performs preflight automatically.",
       parameters: INTERVIEW_ADVANCE_SCHEMA,
       async execute(_callId, params) {
         if (isPlainRecord(params) && params.action === "read_reference") {
@@ -193,30 +188,21 @@ export function createPersonaTools(deps: {
           if (!interview) return wrapToolPayload({ ok: false, code: "interview_not_ready" });
           const result = await lifecycleService.preflightDraft({
             workspaceDir, agentId, sessionKey, interview, isRebuild: interview.mode === "rebuild",
-            files: readDraftFiles(params.draft),
+            files: readDraftFiles(params.draft, interview),
           });
           return wrapToolPayload({ ...result, preflight: true, written: false });
         }
         const input = (params ?? {}) as Parameters<InterviewStateManager["advance"]>[1];
         const result = await interviewManager.advance(sessionKey, {
-          ...input,
-          restart: false,
-          requestedCity: undefined,
-          cityPool: undefined,
-          sampleForDraft: async (state) => {
-            const current = await lifecycleService.getRecord(workspaceDir, agentId);
-            const profile = "persona/PERSONA_PROFILE.md";
-            const legacy = !current && state.existing_targets.includes(profile)
-              ? readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, profile)) : undefined;
-            return drawSample(state, current, legacy?.match(/^- home_city:[ \t]*(.+)$/mi)?.[1]);
-          },
-          workspaceKey,
+          action: input.action, language: input.language === "en" ? "en" : "zh",
+          question: input.question, choice: input.choice,
+          sampleForDraft: sampleForInterview(lifecycleService, workspaceDir, agentId),
+          workspaceDir, workspaceKey,
           ...(input.action === "start" ? resolveInterviewStart(workspaceDir, input.mode) : {}),
         });
-        if (result.ok && input.action === "start") {
-          return wrapToolPayload({ ...result, guidance: "Read initialization_flow via action read_reference before interviewing." });
+        if (result.state && !result.state.preview_confirmed) {
+          return wrapToolPayload({ ...result, question: interviewMenu(result.state)?.question, guidance: "Show only message verbatim, then wait for a choice." });
         }
-        // A turn can reach Step 8 and call the write tool before another prompt hook runs.
         if (result.ok && result.state?.step === 8) {
           return wrapToolPayload({ ...result, drafting: interviewManager.draftingBrief(result.state) });
         }
@@ -225,9 +211,10 @@ export function createPersonaTools(deps: {
     },
     {
       name: "persona_commit_initialization",
+      catalogMode: "direct-only",
       label: "Commit Persona initialization",
       description:
-        "Requires a matching, confirmed Step 8 interview. Validate through the deterministic quality gate, commit revision 1 to openKeyedStoreV2, and write the 5 workspace persona files (preserving existing IDENTITY.md Avatar).",
+        "After matching interview confirmation, send only portrait with original prose. The plugin assembles all five files, runs preflight and requests one-time approval. Preserves Avatar.",
       parameters: COMMIT_FILES_SCHEMA,
       async execute(_callId, params) {
         return handleCommit(false, params);
@@ -235,9 +222,10 @@ export function createPersonaTools(deps: {
     },
     {
       name: "persona_rebuild_managed_profile",
+      catalogMode: "direct-only",
       label: "Rebuild managed Persona Profile",
       description:
-        "Requires a matching, confirmed Step 8 interview. Validate through the deterministic quality gate and freshness audit, increment revision in openKeyedStoreV2, and rebuild the 5 workspace persona files (preserving existing IDENTITY.md Avatar).",
+        "After matching interview confirmation, send only portrait with original prose. The plugin assembles all five files, runs preflight and requests one-time approval. Preserves Avatar.",
       parameters: COMMIT_FILES_SCHEMA,
       async execute(_callId, params) {
         return handleCommit(true, params);

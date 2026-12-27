@@ -9,7 +9,7 @@ const { parseSupportReceptionBlock, SUPPORT_MODE_VALUES } = require("../dist/src
 const read = (file) => readFileSync(new URL("../" + file, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const protocol = "docs/protocols/interaction-preferences/v1/";
 
-test("the public v1 snapshot and interview options describe the same five preferences", () => {
+test("the v1 snapshot still supports five keys, new menus only elicit four", () => {
   const digest = createHash("sha256").update(read(protocol + "SHA256SUMS.txt")).digest("hex");
   assert.equal(digest, "26448f91a8626630bb8d8483c1ab759a873edbfe4d773ce85eea4593318bf4a7");
   const { properties } = JSON.parse(read(protocol + "schema.json"));
@@ -22,7 +22,8 @@ test("the public v1 snapshot and interview options describe the same five prefer
   const answers = flow.split("## Step 6")[1].split("## Step 7")[0];
   const rows = answers.split("\n").filter(row => /^\|\s*\d+\s*\|/.test(row));
   const documented = rows.map(row => [...row.matchAll(/`([a-z_]+)`/g)].map(match => match[1]));
-  assert.deepEqual(documented, Object.entries(SUPPORT_MODE_VALUES).map(([field, values]) => [field, ...values]));
+  const choices = JSON.parse(read("references/protocols/choices.json"));
+  assert.deepEqual(documented, Object.keys(choices.questions).map(field => [field, ...SUPPORT_MODE_VALUES[field]]));
 });
 
 test("the first edit from both READMEs and the integration guide works in a workspace", () => {

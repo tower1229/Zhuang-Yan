@@ -216,7 +216,7 @@ test("quality gate validates IDENTITY name alignment, closeness_preference fallb
   assert.ok(badRes.errors.some((e) => /does not match PERSONA_PROFILE\.md display_name/.test(e)));
   assert.ok(badRes.errors.some((e) => /invalid closeness_preference/.test(e)));
   assert.ok(badRes.errors.some((e) => /USER\.md must start with "- Name:"/.test(e)));
-  assert.ok(badRes.errors.some((e) => /missing or invalid "expressiveness"/.test(e)));
+  assert.ok(badRes.errors.some((e) => /invalid_field/.test(e)));
   assert.ok(badRes.errors.some((e) => /substantive Origin Paragraph/.test(e)));
 
   // 2. closeness_preference omitted in PERSONA_PROFILE.md is auto-filled from USER.md

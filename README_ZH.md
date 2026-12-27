@@ -4,7 +4,7 @@
 
 <img src="assets/icon.png" alt="庄颜" width="80" height="80" align="right">
 
-庄颜通过一次访谈，和你一起确定一个人物的经历、个性和日常习惯。另有五个问题专门问你，**希望对方怎样回应你**。人物可以很健谈，也可以在你需要安静时停下来听。
+庄颜通过一次访谈，和你一起确定一个人物的经历、个性和日常习惯。用最多两道可跳过的选择题确认，**希望对方怎样回应你**。人物可以很健谈，也可以在你需要安静时停下来听。
 
 ## 第一次使用
 
@@ -17,9 +17,11 @@ openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
 openclaw plugins list
 ```
 
+使用 `coding` 等受限工具配置时，在目标 Agent 的 `tools.alsoAllow` 里追加 `persona_lifecycle_status`、`persona_lifecycle_doctor`、`persona_interview_advance`、`persona_commit_initialization` 和 `persona_rebuild_managed_profile`。保留现有限制。使用支持插件审批的 OpenClaw 控制台，重启网关后开始。确认预览只授权起草，写入仍需宿主审批。
+
 1. 在本人私聊发送 `/persona init` 或“初始化人格”。留在同一会话完成访谈。普通对话不会启动采访。
 2. 先核对覆盖范围。已有目标文件时将进入重建。请备份手工内容，确认后再继续。
-3. 逐题回答。MBTI 用于推荐人物类型。人物姓名、年龄和性格素材与五项接收偏好分别处理。
+3. 从菜单选择 MBTI，接受推荐或手选搭档，选择性别、名字和年龄。相处题可全部跳过，预览确认后再写入。缺少称呼、时区或代词无需填空。
 4. 预检通过后，在 OpenClaw 中确认写入。用 `/persona status` 查看进度，`/persona doctor` 检查同步结果。
 
 **受管人格完成初始化后，偏好自动用于本人私聊。** 已有受管档案和有效区块也可直接使用，无需重填问卷、绑定设备或另授最终模型请求权限。单独安装 `clawhub install persona-skill` 只提供文件起草指导。两种方式的区别见[安装指南](docs/release-and-install.md)。
@@ -44,10 +46,12 @@ openclaw plugins list
 | `persona/PERSONA_PROFILE.md` | 可供其他工具读取的稳定人物事实 | 整份写入 |
 | `SOUL.md` | 人物的声音、来历、判断和边界 | 整份写入 |
 | `MEMORY.md` | 关系状态、有效和应避免的互动方式 | 整份写入 |
-| `USER.md` | 称呼、用户资料和五项接收偏好 | 整份写入 |
+| `USER.md` | 称呼、用户资料和实际选择的接收偏好 | 整份写入 |
 | `IDENTITY.md` | 姓名、城市等身份信息 | 仅更新受管字段，保留头像和其他外部行 |
 
 主头像由用户通过已有的 Stella-Selfie 流程设置。庄颜不检查头像，也不发起图片生成。日常演化只更新受管档案及其导出文件，迁居时另更新身份卡的地理字段。
+
+初始化、重建、接管旧档案和迁居都核对[离线城市表](assets/cities.md)。例如 `/persona init --city CN/成都`。遇到重名请补充地区，例如 `US/NE/Hastings`。名录没有覆盖所有真实城市，无法确认时先核实拼写或地区。导出档案中的城市 ID 可供 Her 和 Stella-Selfie 本地复核。
 
 ## 与 Her 一起使用
 

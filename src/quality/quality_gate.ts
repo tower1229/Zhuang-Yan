@@ -1,3 +1,4 @@
+import { PROFILE_NOTICES } from "../contracts/profile-notices";
 import { auditProse, copiesNotes } from "./freshness";
 import { readSoulTemplateMarkdown, resolvePluginRootDir } from "../interview/mbti_lookup";
 import { WORKSPACE_TARGET_PATHS } from "../types/persona_contract";
@@ -33,7 +34,11 @@ const soulTemplate = readSoulTemplateMarkdown(resolvePluginRootDir()) ?? "";
 const baseDirectives = extractSoulSection(soulTemplate, "Base Directives").trim();
 
 function stripTemplateBoilerplateForChecks(soulText: string): string {
-  return soulText.replace(/\r\n/g, "\n").replace(baseDirectives, "");
+  let original = soulText.replace(/\r\n/g, "\n").replace(baseDirectives, "");
+  for (const notices of Object.values(PROFILE_NOTICES)) {
+    original = original.replace(notices.consent, "").replace(notices.continuity, "");
+  }
+  return original;
 }
 
 function cleanProse(text: string) {
@@ -233,6 +238,8 @@ function runFreshnessAudit(
     ["MEMORY.md", files["MEMORY.md"], previousSnapshot.memory_text],
   ];
   for (const [fileLabel, nextRaw, prevRaw] of pairs) {
+    // Empty managed headings carry no prose or shared history.
+    if (fileLabel === "MEMORY.md" && !cleanProse(nextRaw)) continue;
     auditProse(fileLabel, nextRaw, prevRaw, errors, warnings);
   }
 }
@@ -263,7 +270,7 @@ export async function runPersonaQualityGate(params: {
     return { ok: false, errors, warnings, llm_reviewed: false };
   }
 
-  const profile = validateProfile(params.files["persona/PERSONA_PROFILE.md"], "draft");
+  const profile = validateProfile(params.files["persona/PERSONA_PROFILE.md"], "draft", params.interview?.sample);
   errors.push(...profile.errors);
   validateSoulFile(params.files["SOUL.md"], errors, params.interview);
   if (params.interview) validateIndependence(params.files, params.interview, errors);

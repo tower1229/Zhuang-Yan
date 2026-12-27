@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { buildValidDraftFiles, buildLegacyV120ProfileFixture } from "./helpers/persona-draft-fixture.mjs";
-import { commitInput, completeInterview } from "./helpers/interview.mjs";
+import { commitInput, completeInterview, withSample } from "./helpers/interview.mjs";
 
 const require = createRequire(import.meta.url);
 const { computePatchDigest } = require("../dist/src/contracts/patch_validator.js");
@@ -310,7 +310,7 @@ test("interview blocks out-of-order actions, mismatched workspace and mode, unco
   assert.equal((await app.submit(undefined, true)).code, "interview_not_ready");
   assert.equal((await advance({ action: "confirm_overwrite", confirmed: "false" })).ok, false);
   assert.equal((await advance({ action: "set_gender", gender: "Female" })).ok, false);
-  await advance({ action: "confirm_overwrite", confirmed: true });
+  await advance({ action: "choose", question: "overwrite", choice: "A" });
   for (const input of [
     { action: "set_human_mbti", human_mbti: "ABCD" },
     { action: "set_gender", gender: "Female" },
@@ -349,14 +349,16 @@ test("interview blocks out-of-order actions, mismatched workspace and mode, unco
 test("locked interview facts cannot be replaced even by mutually consistent files", async (t) => {
   const { boot, workspaceDir } = fixture(t);
   const app = boot();
-  await completeInterview(app.tools);
+  const chosen = await completeInterview(app.tools);
   for (const override of [
     { age: 30 }, { displayName: "Wrong" }, { mbti: "ENTJ" }, { closenessPreference: "proactive" },
-    { user: buildValidDraftFiles()["USER.md"].replace("he/him", "they/them") },
+    { user: "forged" },
   ]) {
-    const result = await app.submit(buildValidDraftFiles(override));
+    const files = withSample(buildValidDraftFiles(override), chosen);
+    if (override.user) files["USER.md"] = files["USER.md"].replace("Pronouns:", "Pronouns: they/them");
+    const result = await app.execute("persona_commit_initialization", commitInput(files));
     assert.equal(result.ok, false);
-    assert.match(result.errors.join(" "), /conflicts with the interview/);
+    assert.match(result.errors.join(" "), /conflicts with (the interview|PERSONA_PROFILE)/);
   }
   assert.equal(await app.lifecycleService.getRecord(workspaceDir), undefined);
   assert.equal((await app.submit()).ok, true);

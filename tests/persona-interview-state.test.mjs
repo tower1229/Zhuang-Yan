@@ -34,32 +34,20 @@ test("phased interview state machine runs Step 0 -> 8, warms cache after restart
     assert.equal(s0.state.overwrite_confirmed, false);
 
     // Blocked before overwrite confirmation
-    const blocked = await mgr.advance(sk, { action: "set_human_mbti", human_mbti: "INTJ" });
+    const blocked = await mgr.advance(sk, { action: "choose", question: "type", choice: "INTJ" });
     assert.equal(blocked.ok, false);
 
-    await mgr.advance(sk, { action: "confirm_overwrite", confirmed: true });
-    const s2 = await mgr.advance(sk, { action: "set_human_mbti", human_mbti: "INTJ" });
+    const select = (question, choice) => mgr.advance(sk, { action: "choose", question, choice });
+    await select("overwrite", "A");
+    const s2 = await select("type", "INTJ");
     assert.equal(s2.state.persona_mbti, "ENFP");
     assert.equal(s2.state.step, 2);
-
-    await mgr.advance(sk, { action: "set_gender", gender: "Female" });
-    await mgr.advance(sk, { action: "set_name", persona_name: "Iris" });
-    await mgr.advance(sk, { action: "set_age", persona_age: 27 });
-
-    for (const [field, value] of [
-      ["expressiveness", "medium"],
-      ["pacing", "medium"],
-      ["closeness_preference", "respectful"],
-      ["emotional_intensity_tolerance", "medium"],
-      ["first_need_when_distressed", "clarity_first"],
-    ]) {
-      const r = await mgr.advance(sk, {
-        action: "set_support_mode_field",
-        support_field: field,
-        support_value: value,
-      });
-      assert.equal(r.ok, true);
-    }
+    await select("partner", "A");
+    await select("gender", "B");
+    await select("name", "Iris");
+    await select("age_group", "27");
+    await select("first_need_when_distressed", "B");
+    assert.equal((await select("pacing", "B")).state.step, 7);
 
     // Fresh manager simulates process restart: warmupCache restores synchronous projection
     const mgr2 = new InterviewStateManager(store);
@@ -85,18 +73,14 @@ test("phased interview state machine runs Step 0 -> 8, warms cache after restart
     fs.appendFileSync(path.join(workspaceDir, "USER.md"), "<!--\n- Support reception mode:\n  - pacing: fast\n-->\n");
     assert.ok(inspectUserMdGaps(workspaceDir).missing.includes("Support reception mode"));
     fs.appendFileSync(path.join(workspaceDir, "USER.md"), "- Support reception mode:\n  - pacing: fast\n");
-    assert.ok(inspectUserMdGaps(workspaceDir).missing.includes("Support reception mode"));
+    assert.ok(inspectUserMdGaps(workspaceDir).present.includes("Support reception mode"));
     const unconfirmed = mgr2.buildActiveInterviewInjection({ ...(await mgr2.getState(sk)), overwrite_confirmed: false }, workspaceDir);
-    assert.match(unconfirmed, /No USER.md was confirmed/);
+    assert.doesNotMatch(unconfirmed, /Lin/);
     assert.doesNotMatch(unconfirmed, /GMT\+8/);
     fs.writeFileSync(path.join(workspaceDir, "USER.md"), Buffer.from([0xff]));
     assert.equal(inspectUserMdGaps(workspaceDir).unavailable, true);
-    assert.match(mgr2.buildActiveInterviewInjection(await mgr2.getState(sk), workspaceDir), /could not be checked safely/);
-
-    const s8 = await mgr2.advance(sk, {
-      action: "set_user_facts",
-      user_facts: { name: "Lin", pronouns: "he/him", pronouns_asked: true },
-    });
+    await assert.rejects(mgr2.advance(sk, { action: "choose", question: "address", choice: "C", workspaceDir }), /safely/);
+    const s8 = await mgr2.advance(sk, { action: "choose", question: "address", choice: "B" });
     assert.equal(s8.state.step, 8);
     assert.match(mgr2.buildActiveInterviewInjection(s8.state, workspaceDir), /step=8/i);
   } finally {

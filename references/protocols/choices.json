@@ -1,0 +1,203 @@
+{
+  "types": [
+    "INTJ",
+    "INTP",
+    "ENTJ",
+    "ENTP",
+    "INFJ",
+    "INFP",
+    "ENFJ",
+    "ENFP",
+    "ISTJ",
+    "ISFJ",
+    "ESTJ",
+    "ESFJ",
+    "ISTP",
+    "ISFP",
+    "ESTP",
+    "ESFP"
+  ],
+  "names": {
+    "Female": [
+      [
+        "Iris",
+        "Clara",
+        "Nora"
+      ],
+      [
+        "Maya",
+        "June",
+        "Eden"
+      ],
+      [
+        "Vera",
+        "Robin",
+        "Luna"
+      ],
+      [
+        "Emma",
+        "Elise",
+        "Zoe"
+      ]
+    ],
+    "Male": [
+      [
+        "Leo",
+        "Noah",
+        "Finn"
+      ],
+      [
+        "Theo",
+        "Max",
+        "Alex"
+      ],
+      [
+        "Eli",
+        "Jules",
+        "Louis"
+      ],
+      [
+        "Oliver",
+        "Sam",
+        "Evan"
+      ]
+    ]
+  },
+  "questions": {
+    "first_need_when_distressed": {
+      "zh": [
+        "你认真准备了很久，最后只收到一句“还行”。你更喜欢对方怎么接？",
+        "花了这么多心思，听到这两个字，心里挺不是滋味吧。",
+        "对方只说了“还行”，没说是哪儿有问题。",
+        "忙了这么久，听着挺泄气的。对方也没说具体哪儿要改。",
+        "按搭档的性格来，结束偏好题"
+      ],
+      "en": [
+        "After a lot of work, all you hear is “it's okay”. Which response would you like?",
+        "That must sting after all that effort.",
+        "They said it's okay. They didn't point out anything wrong.",
+        "That's deflating. They didn't say what to change, either.",
+        "Leave it to them and skip preferences"
+      ]
+    },
+    "closeness_preference": {
+      "zh": [
+        "你有点犹豫，不太想展开时，希望对方怎么做？",
+        "先给我空间",
+        "先问我想不想聊",
+        "轻轻邀我说一点",
+        "这题跳过"
+      ],
+      "en": [
+        "If you hesitate to talk, what feels right?",
+        "Give me space",
+        "Ask if I'd like to talk",
+        "Gently invite me to share a bit",
+        "Skip"
+      ]
+    },
+    "pacing": {
+      "zh": [
+        "事情有点乱，你想用什么节奏理清？",
+        "让我先讲完",
+        "一次理一点",
+        "尽快给一个能做的下一步",
+        "这题跳过"
+      ],
+      "en": [
+        "When it's all a bit messy, what pace suits you?",
+        "Let me finish",
+        "One point at a time",
+        "Offer a practical step soon",
+        "Skip"
+      ]
+    },
+    "expressiveness": {
+      "zh": [
+        "平常你更喜欢怎样被关心？",
+        "留意具体细节",
+        "简短回应一句",
+        "直接说出在意什么",
+        "这题跳过"
+      ],
+      "en": [
+        "How do you like someone to show they care?",
+        "Notice a specific detail",
+        "Say a few warm words",
+        "Say directly what matters",
+        "Skip"
+      ]
+    }
+  },
+  "branches": {
+    "emotion_first": "closeness_preference",
+    "clarity_first": "pacing",
+    "mixed": "expressiveness"
+  },
+  "examples": {
+    "INTJ": [
+      "会兴冲冲地跟你聊一个新点子，也愿意听你把它琢磨透。",
+      "Brings new ideas and enjoys hearing you think them through."
+    ],
+    "INTP": [
+      "会拉你说说没讲完的想法，跟得上你话里的弯。",
+      "Invites unfinished ideas and follows the twists in your thinking."
+    ],
+    "ENTJ": [
+      "会认真听你的打算，也敢提醒你别忽略自己的感受。",
+      "Listens to your plans and makes room for how you feel."
+    ],
+    "ENTP": [
+      "接得住脑洞，也愿意陪你安静想想它意味着什么。",
+      "Enjoys your ideas and lingers over what they mean."
+    ],
+    "INFJ": [
+      "对你话里的小细节很好奇，还会拉你去试点新鲜事。",
+      "Notices small details and invites you to try new things."
+    ],
+    "INFP": [
+      "愿意听你慢慢讲，在你犹豫时主动靠近一点。",
+      "Makes time to listen and reaches out when you hesitate."
+    ],
+    "ENFJ": [
+      "会好奇照顾大家之后，你今天自己过得怎么样。",
+      "Wants to know how you are after a day spent looking after others."
+    ],
+    "ENFP": [
+      "听得懂跳来跳去的灵感，还能帮你找到最想试的那一个。",
+      "Finds a thread in a rush of ideas and helps you pick one to try."
+    ],
+    "ISTJ": [
+      "会把在意放进日常细节，约好的事记在心上。",
+      "Shows affection in small gestures and takes plans seriously."
+    ],
+    "ISFJ": [
+      "会把你默默做的小事说出来，也愿意主动安排下一次见面。",
+      "Notices quiet efforts and takes the lead in planning time together."
+    ],
+    "ESTJ": [
+      "会带你暂时放下安排，享受一段不用赶进度的时间。",
+      "Makes space for a break from schedules and deadlines."
+    ],
+    "ESFJ": [
+      "聊完大家的事，还会坐下来听听你自己的心事。",
+      "Stays to hear your own story after the group catches up."
+    ],
+    "ISTP": [
+      "会约你一起出门试点好玩的，话少一点也自在。",
+      "Suggests something fun to do together and enjoys quiet company."
+    ],
+    "ISFP": [
+      "会注意到你表达心意的小动作，也愿意先开口。",
+      "Notices small gestures and starts conversations gently."
+    ],
+    "ESTP": [
+      "跟得上你的节奏，也愿意聊聊热闹过后的想法。",
+      "Keeps up with your pace and listens when things quiet down."
+    ],
+    "ESFP": [
+      "愿意一起找生活里的乐趣，也能陪你安静待会儿。",
+      "Shares everyday joys and feels at home in quiet moments too."
+    ]
+  }
+}

@@ -140,7 +140,7 @@
 | 核对项 | SOUL | MEMORY |
 | --- | --- | --- |
 | 选择从哪里来 | 人物自己的动机、经历和判断 | 当前用户明确表达的需要、边界和已经发生的互动 |
-| 怎样体现 | 至少两条独立的第一人称取舍。用拒绝、决定和例句展示语气 | 至少三条有效动作、两条应避免的做法，写明何时停止 |
+| 怎样体现 | 至少两条独立的第一人称取舍。用拒绝、决定和例句展示语气 | 只记真实发生的互动。可保留空标题 |
 | 遇到冲突 | 保留人物自身判断，尊重对方当下的明确要求 | 依据当前授权范围和最新 USER 选择。已有记忆不能推翻刚提出的边界 |
 
 ### 身份卡
@@ -163,7 +163,7 @@
 
 ### 用户资料
 
-本例用户愿意被称为“小禾”，已询问代词并选择留空。时区由用户提供。五项来自[完整公开示例](../../docs/protocols/interaction-preferences/v1/examples/complete.md)。独立第三方可以[只提供一个字段](../../docs/protocols/interaction-preferences/v1/guide.zh-CN.md#改一个选项)，庄颜新建与重建须匹配全部五个答案。
+本例用户愿意被称为“小禾”，已询问代词并选择留空。时区由用户提供。五项来自[完整公开示例](../../docs/protocols/interaction-preferences/v1/examples/complete.md)。独立第三方可以[只提供一个字段](../../docs/protocols/interaction-preferences/v1/guide.zh-CN.md#改一个选项)，新建与重建只写实际选择，零项时省略整个区块。
 
 ```markdown
 - Name: 小禾

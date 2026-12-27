@@ -145,7 +145,7 @@ test("J01/J06 all 243 drafted USER blocks deliver exactly their five actions in 
 });
 
 for (const mode of ["init", "rebuild"]) {
-  test(`J01/J04 ${mode} interview, fixed persona drafting, projection and five-file validation for 243 preferences`, async (t) => {
+  test(`J01/J04 ${mode} legacy five-field import, fixed persona drafting, projection and five-file validation for 243 preferences`, async (t) => {
     const { boot, file, ctx } = fixture(t);
     const app = boot();
     const previous = buildValidDraftFiles();
@@ -158,7 +158,8 @@ for (const mode of ["init", "rebuild"]) {
     if (isRebuild) fs.writeFileSync(file("SOUL.md"), previous["SOUL.md"]);
     let sample, baseline, files;
     for (const support of combinations) {
-      const state = await completeInterview(app.tools, { ...options, support });
+      const chosen = await completeInterview(app.tools, options);
+      const state = { ...chosen, support_reception_mode: support };
       assert.deepEqual(state.support_reception_mode, support);
       await app.interviewManager.clearSession(ctx.sessionKey);
       // Hold the sampled character fixed to isolate the effects of the five answers.

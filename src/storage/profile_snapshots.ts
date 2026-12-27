@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { bindHome, invalidHome } from "../contracts/home";
 import { checkSampleBaseline, nextHistory } from "../sampling/persona_sample";
 import type {
   DraftSnapshot,
@@ -83,6 +84,10 @@ export class ProfileSnapshots {
         }
         const stale = checkSampleBaseline(params.sample, current);
         if (stale) return { write: false, result: stale };
+        const contract = structuredClone(params.contract);
+        if (!bindHome(contract.identity, params.sample)) {
+          return { write: false, result: { ok: false, code: "unverified_home_city", reason: invalidHome } };
+        }
         // Publish a pointer only after the new snapshot is durable. Never replace
         // the previous revision's freshness baseline on a failed write or CAS.
         if (!staged) {
@@ -101,7 +106,7 @@ export class ProfileSnapshots {
           revision,
           created_at: current?.created_at ?? now,
           updated_at: now,
-          contract: structuredClone(params.contract),
+          contract,
           last_evolutions: {},
           committed_events: current?.committed_events ?? {},
           pending_receipts: {},

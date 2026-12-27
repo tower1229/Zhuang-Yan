@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { MAX_USER_MD_BYTES } from "../contracts/support_reception";
+import { invalidRelocation, relocationHome } from "../contracts/home";
 import { WORKSPACE_TARGET_PATHS } from "../types/persona_contract";
 import type {
   PersonaContractV1,
@@ -179,13 +180,15 @@ export function writeInitializationTarget(
 }
 
 export function writeRelocation(workspaceDir: string, patch: RelocationPatch): void {
+  const home = relocationHome(patch);
+  if (!home) throw new Error(invalidRelocation);
   const identityPath = resolveWorkspaceFilePath(workspaceDir, "IDENTITY.md");
   const existing = readTextFileIfExists(identityPath);
   if (existing === undefined) throw new Error("IDENTITY.md is missing. Restore it before retrying.");
   atomicWriteTextFile(identityPath, patchIdentityRelocation(existing, {
-    city: patch.city,
-    homeCountry: patch.country,
-    homeTimezone: patch.timezone,
+    city: home.home_city,
+    homeCountry: home.home_country,
+    homeTimezone: home.home_timezone,
   }));
 }
 

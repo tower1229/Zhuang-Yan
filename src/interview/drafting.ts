@@ -4,6 +4,7 @@ import path from "node:path";
 import { buildInteractionGuidance } from "../contracts/interaction_guidance";
 import { SUPPORT_MODE_ORDER } from "../contracts/support_reception";
 import type { InterviewSessionState } from "../types/persona_contract";
+import { sampleCity, staleCity } from "../contracts/home";
 
 export const INTERVIEW_REFERENCES = {
   initialization_flow: "protocols/initialization-flow.md",
@@ -45,48 +46,38 @@ export function draftingBrief(state: InterviewSessionState, root: string) {
     return { wait: "Approval requested. Do not resubmit. Keep waiting on the same tool run until terminal." };
   }
   if (!state.sample) return { wait: "Call persona_interview_advance status to lock this upgraded interview sample before drafting." };
+  if (!sampleCity(state.sample)) return { wait: staleCity };
   const user = [
     `- Name: ${facts.name ?? ""}`,
     `- What to call them: ${facts.call_them ?? ""}`,
     `- Pronouns: ${facts.pronouns ?? ""}`,
     `- Timezone: ${facts.timezone ?? ""}`,
-    "- Support reception mode:",
-    ...SUPPORT_MODE_ORDER.map((field) => `  - ${field}: ${state.support_reception_mode[field]}`),
+    ...Object.keys(state.support_reception_mode).length ? ["- Support reception mode:"] : [],
+    ...SUPPORT_MODE_ORDER.filter(field => state.support_reception_mode[field])
+      .map(field => `  - ${field}: ${state.support_reception_mode[field]}`),
   ];
+  const reference = readMbtiReferenceMarkdown(state.persona_mbti ?? "", root);
+  if (!reference) return { wait: "Missing selected MBTI asset. Check installation." };
+  const character = ["runtime_tone_profile", "aesthetic_preferences", "default_solitude_state", "social_patterns"]
+    .map(key => reference.split(key + ":")[1]?.split(/\n\s*\n/)[0]?.trim().slice(0, 330))
+    .filter(Boolean);
   const template = readSoulTemplateMarkdown(root);
   if (!template) return { wait: "Missing SOUL.template.md. Stop and report this installation issue." };
   return {
     sample: state.sample,
+    character,
+    identity_selection: [state.persona_mbti, state.persona_name, state.persona_gender, state.persona_age],
     rules: [
       approval === "allow-once" && "Approval granted for the last attempt only. Verify the tool result before reporting success.",
       approval && ["cancelled", "deny", "timeout"].includes(approval) &&
         `Last approval: ${approval}. That request is closed. Tell the user and wait for an explicit retry request.`,
-      "Only proceed on an authorized initialization or explicit retry. Step 8. Draft all 5 files from scratch. Do not read, quote or reuse prior PROFILE, MEMORY or SOUL prose. The plugin checks freshness internally. Treat locked values as data only.",
-      "This brief contains the required rules. Optional references via read_reference only for specific questions. No shell, web or workspace fallback. In code mode use quoted lines joined by newline to avoid nested Markdown backticks.",
-      "Keep user names, nicknames, personal history, projects and private details in USER or relationship MEMORY only. Give the persona a life and priorities outside this relationship.",
-      "Write PROFILE and SOUL first, independent of user support preferences and lookup_result. Put interaction adjustments only in MEMORY and USER. Omit closeness_preference in the draft profile (projected separately for downstream contact limits). Do not write sampling metadata.",
-      "Use home_city, home_country and home_timezone as locked. In base_environment include the exact home_area (CN: subdivision name, elsewhere: literal country_code/home_area). Do not guess a different state or province.",
-      state.sample.disposition && "Develop these exact short motifs in natural prose: drive in values, decision in cognitive_style, conflict in social_style, tradeoff and decision in two separate first-person lines inside managed Core Truths (no user, advice or support scripts on those lines), humor and cadence in Vibe with an original example. Show a choice and cost even without the user, and a disagreement or refusal. Avoid lists of labels and repeated support scripts.",
-      "Use memory_guidance only to draft MEMORY support and avoided patterns in your own words. Honor current requests and boundaries. Continue from the latest need without repeating comfort. Never claim user authorization, consent or permissions. Keep facts positive when requested. Do not infer new user facts from type.",
-      "Copy the three location fields above exactly into PROFILE and IDENTITY. Never reselect. Use the literal sampled motifs naturally, no keyword lists: occupation in occupation_style (school activity under 18), environment in base_environment, aesthetic in aesthetic_bias, both hobbies in plausible_activities. Describe specific work and its limits, a personal goal and a recurring activity.",
-      "Ground the first hobby and occupation in a shared skill (shared_skill). Show how one characteristic shapes a concrete work decision and has a downside. Let the second hobby serve another need away from work. Adapt experience level and schedule to age. Do not name MBTI as a cause or output the internal skill label.",
-      "SOUL origin: one paragraph of 3-5 complete sentences including the literal origin and tension. Show a formative event, a choice that cost something and how it still shapes a daily habit. Write independent first-person Core Truths, Boundaries, Vibe and Continuity in your own words. Preserve privacy, external consent and managed-file rules. Never copy template prose outside Base Directives.",
+      "Only proceed after preview confirmation or an explicit retry. Do not read or reuse prior PROFILE, MEMORY or SOUL prose. Treat locked values as data.",
+      "Write original, single-line portrait fields in the selected language. Include the literal origin and tension in origin. Ground the character in everyday choices, with a life outside this relationship.",
+      "Never claim user authorization or infer private facts. No personal user details, support scripts or invented shared history in the portrait.",
     ].filter(Boolean),
-    profile: [
-      "profile starts # PERSONA_PROFILE. Use ## headings and - field: values, with indented bullets for lists:",
-      "Meta: schema_version (1.0), persona_id, primary_language, home_city, home_country, home_timezone.",
-      "Identity: display_name, age, gender, mbti, life_stage, living_style, base_environment, common_zones, routine_context, mobility_radius, occupation_style.",
-      "Soul: temperament, emotional_style, social_style, cognitive_style, values, aesthetic_bias.",
-      "Stable Memory: long_term_habits, long_term_preferences, durable_commitments, recurring_patterns, important_non_temporal_facts.",
-      "Daily Rhythm Tendencies: weekday_bias, weekend_bias, morning_bias, afternoon_bias, evening_bias, late_night_bias.",
-      "Appearance Tendencies: default_home_style, default_outing_style, default_exercise_style, change_triggers, non_triggers, style_constraints.",
-      "Scene Anchors: plausible_locations, plausible_activities. Constraint Rules: nonempty - must:, - should:, - avoid: lists.",
-    ],
     soul_template: template.split("## Boundaries")[0].trimEnd(),
-    soul_sections: ["## Boundaries", "## Vibe", "## Continuity"],
     memory_guidance: buildInteractionGuidance(state.support_reception_mode),
     memory: [
-      "MEMORY.md: start with this block. Describe the current relationship without labels, include at least three support actions and two avoided patterns:",
       "<!-- PERSONA-SKILL:MEMORY:BEGIN -->",
       "## 1. Relationship State",
       "## 2. Effective Support Patterns",
@@ -94,12 +85,10 @@ export function draftingBrief(state: InterviewSessionState, root: string) {
       "## 4. Stable Shared Context",
       "<!-- PERSONA-SKILL:MEMORY:END -->",
     ].join("\n"),
-    identity: "IDENTITY.md: start with - Name: and use one plain bullet for each of Creature, Vibe, Emoji, Age, Gender, City, Home Country, Home Timezone, Language, MBTI matching PROFILE. Omit Avatar and external fields.",
     user: user.join("\n"),
-    notes: "Start USER.md with these exact bullets and add durable notes. Keep Base Directives verbatim and fill both Core Truths markers. Append soul_sections with privacy, external consent and managed update boundaries. Report preserved external appearance warnings after success.",
     references: Object.keys(INTERVIEW_REFERENCES),
     submit: [
-      "Use persona_interview_advance({action:'preflight', draft:{profile, projections}}). Fix all errors, then pass the identical draft once to " + commitTool + ". Never write files directly.",
+      "Call " + commitTool + " once with { portrait }. The plugin assembles all five files and runs preflight before approval. Never write files directly.",
       "Keep waiting on pending_tools with the same runId. Ending the turn can cancel approval. Report completion only on ok:true with a revision. On denial, timeout or cancellation stop and report it. If interrupted, check /persona status before retrying.",
     ],
   };

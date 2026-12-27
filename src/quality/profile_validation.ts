@@ -6,7 +6,8 @@ import {
   parsePersonaProfileMarkdown,
   REQUIRED_PROFILE_SECTIONS,
 } from "../profile/profile_markdown";
-import type { PersonaContractV1 } from "../types/persona_contract";
+import { bindHome, invalidHome } from "../contracts/home";
+import type { HomeLocation, PersonaContractV1 } from "../types/persona_contract";
 
 function checkDraftFields(contract: PersonaContractV1, errors: string[]) {
   if (!contract.identity.home_city) errors.push("PERSONA_PROFILE.md Meta missing home_city");
@@ -39,11 +40,16 @@ function checkDraftFields(contract: PersonaContractV1, errors: string[]) {
 }
 
 // Legacy adoption deliberately accepts older profiles without all rich draft fields.
-export function validateProfile(profileText: string, mode: "draft" | "legacy") {
+export function validateProfile(profileText: string, mode: "draft" | "legacy", locked?: HomeLocation) {
   const errors: string[] = [];
   const parsed = parsePersonaProfileMarkdown(profileText);
   const contract = buildPersonaContractFromProfile(parsed);
+  const home = contract.identity;
   const draft = mode === "draft";
+  if (home.home_city && !bindHome(home, locked)) errors.push(invalidHome);
+  if (draft && home.base_environment_city_id && home.base_environment_city_id !== home.home_city_id) {
+    errors.push("Identity base_environment_city_id conflicts with home_city");
+  }
   if (draft && profileText.trimStart().split(/\r?\n/, 1)[0].trim() !== "# PERSONA_PROFILE") {
     errors.push('persona/PERSONA_PROFILE.md must start with "# PERSONA_PROFILE"');
   }

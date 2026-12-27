@@ -7,7 +7,9 @@ export async function completeInterview(tools, {
   name = "Iris",
   age = 27,
   closeness = "respectful",
-  support = {},
+  first = "A",
+  follow = ({ reserved: "A", respectful: "B", proactive: "C" })[closeness],
+  partner = "A",
 } = {}) {
   const interview = tools.find((t) => t.name === "persona_interview_advance");
   async function advance(action, params = {}) {
@@ -16,24 +18,19 @@ export async function completeInterview(tools, {
     return details.state;
   }
   const initial = start ? await advance("start", { mode }) : await advance("status");
-  if (initial.step === 0) await advance("confirm_overwrite", { confirmed: true });
-  await advance("set_human_mbti", { human_mbti: human });
-  await advance("set_gender", { gender: "Female" });
-  await advance("set_name", { persona_name: name });
-  await advance("set_age", { persona_age: age });
-  for (const [field, value] of Object.entries({
-    expressiveness: "medium",
-    pacing: "medium",
-    closeness_preference: closeness,
-    emotional_intensity_tolerance: "medium",
-    first_need_when_distressed: "clarity_first",
-    ...support,
-  })) {
-    await advance("set_support_mode_field", { support_field: field, support_value: value });
+  const select = (question, choice) => advance("choose", { question, choice });
+  if (initial.step === 0) await select("overwrite", "A");
+  await select("type", human);
+  await select("partner", partner);
+  await select("gender", "B");
+  await select("name", name);
+  await select("age_group", String(age));
+  await select("first_need_when_distressed", first);
+  if (["A", "B", "C"].includes(first)) {
+    await select(({ A: "closeness_preference", B: "pacing", C: "expressiveness" })[first], follow);
   }
-  const ready = await advance("set_user_facts", {
-    user_facts: { name: "Lin", call_them: "Lin", pronouns: "he/him", timezone: "Asia/Shanghai" },
-  });
+  await select("address", "B");
+  const ready = await select("preview", "A");
   assert.equal(ready.step, 8);
   assert.equal(ready.mode, mode);
   return ready;
@@ -44,9 +41,16 @@ export function commitInput(files) {
   return { profile, projections };
 }
 
-export function withSample(files, { sample }) {
+export function withSample(files, state) {
+  const { sample } = state;
   if (!sample) return files;
   const result = { ...files };
+  if (state.preview_confirmed) {
+    const entries = Object.entries(state.support_reception_mode);
+    result["USER.md"] = ["- Name:", "- What to call them:", "- Pronouns:", "- Timezone:",
+      ...(entries.length ? ["- Support reception mode:"] : []),
+      ...entries.map(([key, value]) => "  - " + key + ": " + value)].join("\n") + "\n";
+  }
   let profile = files["persona/PERSONA_PROFILE.md"];
   for (const [field, label] of [["home_city", "City"], ["home_country", "Home Country"], ["home_timezone", "Home Timezone"]]) {
     profile = profile.replace(new RegExp("^- " + field + ":.*$", "m"), () => "- " + field + ": " + sample[field]);

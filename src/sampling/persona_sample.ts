@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { sampleCity, staleCity } from "../contracts/home";
 import type {
   InterviewSessionState, PersonaAnchors, PersonaSample, SampleHistoryEntry, StoredPersonaRecordV2,
 } from "../types/persona_contract";
@@ -101,6 +102,7 @@ export function drawSample(state: InterviewSessionState, record?: StoredPersonaR
 }
 
 export function checkSampleBaseline(sample: PersonaSample | undefined, record?: StoredPersonaRecordV2) {
+  if (sample && !sampleCity(sample)) return { ok: false, code: "stale_sample", reason: staleCity } as const;
   if (sample && sample.baseline !== (record?.revision ?? 0)) {
     return { ok: false, code: "stale_sample", reason: "The profile changed after sampling. Restart with /persona init." } as const;
   }

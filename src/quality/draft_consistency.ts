@@ -72,27 +72,24 @@ export function validateDraftConsistency(
     ["name", "Name"], ["call_them", "What to call them"], ["pronouns", "Pronouns"], ["timezone", "Timezone"],
   ] as const) {
     const actual = userValue(userText, label);
-    const locked = interview?.user_facts[key] ??
-      (key === "pronouns" && interview?.user_facts.pronouns_asked ? "" : undefined);
+    const locked = interview ? interview.user_facts[key] ?? "" : undefined;
     if (actual === undefined) errors.push(`USER.md requires a single ${label} field`);
     else if (locked !== undefined && !equalFact(actual, locked)) {
       errors.push(`USER.md ${label} conflicts with the interview`);
     }
   }
   const { preferences, diagnostic } = parseSupportReceptionBlock(userText);
-  if (diagnostic !== "ok") {
+  if (diagnostic !== "ok" && diagnostic !== "absent") {
     errors.push(`USER.md must include one structured "Support reception mode:" block with canonical values (${diagnostic})`);
   }
   for (const field of SUPPORT_MODE_ORDER) {
     const value = preferences[field];
-    if (!value) {
-      errors.push(`USER.md Support reception mode missing or invalid "${field}"`);
-    } else if (interview && interview.support_reception_mode[field] !== value) {
+    if (interview && interview.support_reception_mode[field] !== value) {
       errors.push(`USER.md ${field} conflicts with the interview`);
     }
   }
   const closeness = preferences.closeness_preference;
-  if (closeness && contract.soul.closeness_preference && closeness !== contract.soul.closeness_preference) {
+  if (contract.soul.closeness_preference && (interview || closeness) && closeness !== contract.soul.closeness_preference) {
     errors.push("USER.md closeness_preference conflicts with PERSONA_PROFILE.md");
   }
   return {

@@ -21,7 +21,7 @@ export async function verifyGateway({ port, rpc }, workspaceDir, token) {
   assert.equal(got1.capabilities.allowed_change_types.length, 6);
   const userPath = path.join(workspaceDir, "USER.md");
   const initialUser = fs.readFileSync(userPath, "utf8");
-  assert.match(initialUser, /- Support reception mode:\n  - expressiveness: medium/);
+  assert.match(initialUser, /- Support reception mode:\n  - first_need_when_distressed: emotion_first/);
   assert.equal(got1.contract.soul.closeness_preference, "respectful");
 
   for (const [type, field, list] of [

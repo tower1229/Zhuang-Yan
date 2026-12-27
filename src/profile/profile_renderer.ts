@@ -30,6 +30,8 @@ export function renderPersonaProfileMarkdown(
   const lines: string[] = ["# PERSONA_PROFILE", "", "## Meta"];
   pushScalar(lines, "schema_version", contract.schema_version || PERSONA_CONTRACT_SCHEMA_VERSION);
   pushScalar(lines, "home_city", contract.identity.home_city);
+  pushScalar(lines, "home_city_id", contract.identity.home_city_id);
+  pushScalar(lines, "home_area", contract.identity.home_area);
   pushScalar(lines, "home_country", contract.identity.home_country);
   pushScalar(lines, "home_timezone", contract.identity.home_timezone);
   pushScalar(lines, "persona_id", contract.rich?.persona_id);
@@ -44,6 +46,7 @@ export function renderPersonaProfileMarkdown(
   lines.push("", "## Identity");
   pushScalar(lines, "living_style", contract.identity.living_style);
   pushScalar(lines, "base_environment", contract.identity.base_environment);
+  pushScalar(lines, "base_environment_city_id", contract.identity.base_environment_city_id);
   pushList(lines, "common_zones", contract.identity.common_zones);
   pushList(lines, "routine_context", contract.identity.routine_context);
   pushScalar(lines, "display_name", contract.rich?.display_name);

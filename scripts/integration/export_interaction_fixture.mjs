@@ -17,5 +17,20 @@ const sample = {
 };
 const files = buildValidDraftFiles({ closenessPreference: "proactive" });
 const draft = commitInput(withSample(files, { sample }));
+// The pre-sampling v2 interview accepted a fixed draft and returned no sample.
+const legacyDraft = commitInput(files);
+const menuDraft = (preferences) => {
+  const next = structuredClone(draft);
+  next.profile = next.profile.replace(/^- closeness_preference:.*$/m, "");
+  next.projections["USER.md"] = ["- Name:", "- What to call them:", "- Pronouns:", "- Timezone:",
+    ...(Object.keys(preferences).length ? ["- Support reception mode:"] : []),
+    ...Object.entries(preferences).map(([key, value]) => "  - " + key + ": " + value)].join("\n") + "\n";
+  return next;
+};
+const menus = [
+  { answers: ["D"], draft: menuDraft({}) },
+  { answers: ["B", "D"], draft: menuDraft({ first_need_when_distressed: "clarity_first" }) },
+  { answers: ["A", "C"], draft: menuDraft({ first_need_when_distressed: "emotion_first", closeness_preference: "proactive" }) },
+];
 const partial = toBlock(JSON.stringify({ version: 1, closeness_preference: "reserved" }));
-writeFileSync(destination, JSON.stringify({ draft, partial }), { flag: "wx", mode: 0o600 });
+writeFileSync(destination, JSON.stringify({ draft: menus[2].draft, legacyDraft, partial, menus }), { flag: "wx", mode: 0o600 });

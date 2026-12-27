@@ -29,6 +29,28 @@ function sampleContract(overrides = {}) {
   };
 }
 
+test("unverified initialization, adoption or rebuild cannot stage a snapshot or replace a good home", async () => {
+  const store = createInMemoryKeyedStoreV2();
+  const state = new PersonaStateStore(store);
+  const workspaceDir = "/tmp/unverified-city";
+  const bad = { workspaceDir, ...sampleContract({ city: "纸上虚构城" }) };
+  const good = { workspaceDir, ...sampleContract({ city: "成都" }) };
+  const register = store.register.bind(store);
+  let writes = 0;
+  store.register = (...args) => { writes++; return register(...args); };
+  assert.equal((await state.commitInitialization(bad)).code, "unverified_home_city");
+  assert.equal((await state.adoptLegacyRecord(bad)).code, "unverified_home_city");
+  assert.equal(await state.getRecord(workspaceDir), undefined);
+  assert.equal(writes, 0);
+  const first = await state.commitInitialization(good);
+  assert.equal(first.record.contract.identity.home_city_id, "CN-510100");
+  const stored = await state.getRecord(workspaceDir);
+  assert.equal((await state.rebuildManagedRecord(bad)).code, "unverified_home_city");
+  assert.equal((await state.rebuildManagedRecord({ ...good, sample: { baseline: 1, home_city: "上海" } })).code, "unverified_home_city");
+  assert.equal(writes, 1);
+  assert.deepEqual(await state.getRecord(workspaceDir), stored);
+});
+
 test("separate snapshot key keeps StoredPersonaRecordV2 compact and JSON-clean", async () => {
   const rawStore = createInMemoryKeyedStoreV2();
   const stateStore = new PersonaStateStore(rawStore);
@@ -120,7 +142,7 @@ test("CAS concurrency serializes 20 parallel direct evolutions with zero lost up
 
   const results = await Promise.all(
     Array.from({ length: 20 }, (_, i) => {
-      const patch = { type: "relocation", city: `City-${i + 1}` };
+      const patch = { type: "relocation", city: i % 2 ? "深圳" : "杭州" };
       return stateStore.applyDirectEffect({
         workspaceDir: "/tmp/ws-cas",
         agentId: "main",
@@ -197,7 +219,7 @@ test("prepareEffect returns already_committed without creating orphan receipts, 
     const p = await stateStore.prepareEffect({
       workspaceDir: "/tmp/ws-bounds",
       transitionEventId: `evt-pending-${i}`,
-      patch: { type: "relocation", city: `PendingCity-${i}` },
+      patch: { type: "relocation", city: i % 2 ? "西安" : "南京" },
     });
     assert.equal(p.status, "prepared");
   }
@@ -207,7 +229,7 @@ test("prepareEffect returns already_committed without creating orphan receipts, 
   // Committed events stay bounded at MAX_COMMITTED_EVENTS
   for (let i = 0; i < MAX_COMMITTED_EVENTS + 15; i += 1) {
     now += 10;
-    const ep = { type: "relocation", city: `BoundCity-${i}` };
+    const ep = { type: "relocation", city: i % 2 ? "广州" : "上海" };
     const r = await stateStore.applyDirectEffect({
       workspaceDir: "/tmp/ws-bounds",
       transitionEventId: `evt-bound-${i}`,

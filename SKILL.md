@@ -62,28 +62,21 @@ metadata:
 
 **先确认模式。** 原生插件使用受管工具。只有确认未安装原生插件且工作区未受管时，才按独立 Skill 流程操作。状态无法核实时停止写入。
 
-1. 受管模式通过 `persona_interview_advance` 执行 `start`，已有采访用 `status` 继续。调用 `{action:"read_reference", reference:"initialization_flow", page:1}` 逐页查看采访顺序。独立模式读取 [初始化流程](references/protocols/initialization-flow.md)。
+1. 受管模式通过 `persona_interview_advance` 执行 `start`，已有采访用 `status` 继续。照抄当前菜单并等待用户选择。每次用 `choose` 提交原样选项和当前 `question`，禁止从自由文本推测答案。独立模式读取 [初始化流程](references/protocols/initialization-flow.md)。
 2. 旧采访若同时缺少工作区绑定与采访 ID，请用户在原会话发送 `/persona resume`。需要覆盖时等待本人核对并确认。禁止重放旧授权或自行重启。
-3. Step 6 依次询问五项接收偏好，每轮只问一项。Step 7 只在已确认的范围检查缺项。以本次回答为准，禁止从 MBTI 推断用户偏好。
+3. 全程只出选择题。MBTI 推荐可手选覆盖。相处题最多两道，可全部跳过。资料留空无需追问。预览确认后才起草。
 
 #### 受管模式的 Step 8
 
-使用同轮返回的 `drafting`。若包含 `wait`，按提示暂停。只有旧采访缺少抽样时才用 `status` 补齐。长文按需用 `read_reference` 分页读取，不要截断必读规则。
-
-| 必须读取 | 怎样使用 |
-| --- | --- |
-| `rules`、`sample` | 锁定本轮事实与抽样，保留完整时区。不得重新抽取 |
-| `profile`、`soul_template`、`soul_sections` | 先独立写 PROFILE 与 SOUL。草稿省略 `closeness_preference`，插件从 USER 投影兼容值 |
-| `memory`、`memory_guidance` | 用人物自己的话把五项动作写进 MEMORY 第 2、3 节，说明有效和应避免的做法。不得推断任何授权 |
-| `identity`、`user`、`notes`、`submit` | 核对身份字段，写入唯一且完整的 [USER 偏好区块](docs/protocols/interaction-preferences/v1/openclaw.md)，按合同提交 |
-
-1. 调用 `persona_interview_advance({action:"preflight", draft:{profile, projections}})`。修订并复检后，将相同的草稿交给 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`，遵守宿主人工审批。禁止在工具失败时改用直接写入。
+1. 预览确认后，使用本轮已锁定的实际搭档资料和生活抽样。直接调用对应的 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`，只传 `portrait`。用第一人称写生活细节、选择和语气，起源段落自然融入原样的 origin 和 tension。插件装配五份文件、执行预检并申请一次性审批。禁止在工具失败时改用直接写入。不要通过脚本调用。
 2. 遇到 `pending_tools`，等待原 `runId`。关闭本轮可能取消请求。拒绝、超时或取消后停止，等待用户明确要求重试。中断后先核实 `/persona status`。
 3. 若返回 `projection_pending`，说明尚未同步。先执行 `/persona doctor`，按提示重试同一批准稿或执行 `/persona recover`。不得重复提交新版本。
 
 #### 独立模式的 Step 8
 
 采访结束后读取[起草规范](references/protocols/drafting-spec.md)，再按需读[模板与示例](references/runtime-context/template-pack.md)、[SOUL 骨架](references/runtime-context/SOUL.template.md)、[档案字段](references/runtime-context/persona-profile-consumption-guide.md)、`assets/mbti/mbti-index.json` 以及 `references/mbti/` 中本次人类与人物的类型资料。按本轮授权写入，保留 IDENTITY 的外部字段。
+
+只使用已锁定的城市、地区、国家和时区。不要自行填写城市 ID、坐标或用户住址。预检提示城市不明或有冲突时，核实名称和省州，必要时用 `/persona init --city CC/area/city` 重新开始。旅行和为拍照临时设定的背景不改变常住地。
 
 **两种模式都要核对结果。** 仅在成功后说明已更新的文件和覆盖范围，转达外观核对提醒。主头像由用户自行设置。不检查、生成或改动头像，不要求其他技能生成图片。
 

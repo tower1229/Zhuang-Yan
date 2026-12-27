@@ -121,8 +121,9 @@ export async function runHostProbe(hostRoot, pluginRoot, workspaceDir) {
   const files = withSample(buildValidDraftFiles(), await completeInterview(tools, { start: false }));
   const drafting = await privateChat();
   assert.match(drafting, /PERSONA_INTERVIEW_V2.*step=8/);
-  assert.match(drafting, /memory_guidance/);
-  assert.doesNotMatch(drafting, /PERSONA_INTERACTION_V1/);
+  assert.match(drafting, /persona_commit_initialization directly.*portrait/);
+  assert.match(drafting, /"sample".*"character".*"identity_selection"/);
+  assert.doesNotMatch(drafting, /PERSONA_INTERACTION_V1|memory_guidance|Support reception mode|first_need_when_distressed/);
   const commitTool = tools.find((t) => t.name === "persona_commit_initialization");
   const interview = tools.find((t) => t.name === "persona_interview_advance");
   const reference = await interview.execute("spec", { action: "read_reference", reference: "drafting_spec" });
@@ -148,7 +149,7 @@ export async function runHostProbe(hostRoot, pluginRoot, workspaceDir) {
   assert.doesNotMatch(fs.readFileSync(path.join(workspaceDir, "IDENTITY.md"), "utf8"), /Avatar:/);
   const owner = await privateChat();
   assert.equal(owner.split("[PERSONA_INTERACTION_V1]").length, 2);
-  assert.equal(owner.split("\n- ").length, 6);
+  assert.equal(owner.split("\n- ").length, 3);
   for (const override of [{ trigger: "heartbeat" }, { sessionKey: "agent:main:telegram:group:g" },
     { inputProvenance: { kind: "inter_session" } }, { memoryAudience: undefined }]) {
     const other = await privateChat(override);

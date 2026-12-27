@@ -53,6 +53,14 @@ openclaw plugins inspect persona-plugin --runtime
 
 默认按已确认的用户时区、宿主时区、宿主地区、全球寻找候选。可单选 `--city`、`--region` 或 `--global`。例如 `/persona init --city CN/成都`、`/persona init --region CN` 或 `/persona init --global`。重名时可用 `--city US/NE/Hastings`。无效或冲突的选项不会重启原采访。`last_draw` 显示最近一次提交的来源。详见[离线城市库](../assets/cities.md)。
 
+### 校验、迁居与旧档
+
+抽样范围是随包提供的有限城市表。它覆盖大陆 694 座城市，海外采用城市统计或当地建制口径。旧版本包含的部分居民点不再参与抽样。指定城市须在表内唯一匹配，单独的时区不能区分同名城市。用户时区只影响抽样池，不证明用户住在某座城市。
+
+预检、提交、旧档接管和迁居都会检查地名及其国家、地区和时区。旧采访的锁定结果失效时，重新用 `/persona init` 开始。旧档接管失败时先核对原档案，必要时补 `home_area` 或在 `home_city` 使用 `CC/area/city`。不会自动迁移旧档，也不会就近改成另一座城市。
+
+导出时在 Meta 写入 `home_city_id` 和 `home_area`，建档事件可携带同名字段。迁居补丁仍按旧格式计算摘要。省略国家和时区时取新城市的国家代码和时区。原来的 `base_environment` 保留，Identity 的 `base_environment_city_id` 标记所属城市。新城市没有对应描写时，Her 与自拍会跳过旧背景。确认新环境后再用 `living_environment_change` 更新。
+
 ## 命令速查
 
 在 OpenClaw 对话里发送这些命令。命令自身由宿主处理，后续对话和可选审校仍可能调用模型。

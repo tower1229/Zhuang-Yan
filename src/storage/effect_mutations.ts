@@ -6,7 +6,6 @@ import type {
 } from "../types/persona_contract";
 import type { EffectHistory } from "./effect_history";
 import type { CasDecision } from "./lifecycle_records";
-import { pendingLocation } from "./projection_recovery";
 
 export const MAX_PENDING_RECEIPTS = 32;
 
@@ -188,7 +187,7 @@ export class EffectMutations {
     if ("receiptId" in request) delete receipts[request.receiptId];
     const projection = { ...record.projection_recovery };
     if (patch.type === "relocation") {
-      projection.pending_location = { ...pendingLocation(record), ...patch };
+      projection.pending_location = patch;
     }
     const next: StoredPersonaRecordV2 = {
       ...record,
