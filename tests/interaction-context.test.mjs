@@ -355,3 +355,69 @@ test("J05/J13 active interview and pending projection take priority over private
   assert.ok(!text.includes(marker));
   assert.equal(read.mock.callCount(), 0);
 });
+
+test("R09 Dashboard private chat injects USER.md preferences while group/cron/subagent/non-owner stay blocked", async (t) => {
+  const { app, owner, webchat, prompt, boot } = await managed(t);
+  const read = t.mock.method(workspaceFiles, "readWorkspaceUser");
+  const dashboardKey = "agent:main:dashboard:550e8400-e29b-41d4-a716-446655440000";
+
+  // 1. Dashboard session with verified owner-private audience injects preferences
+  const dashboardOwner = { ...owner, sessionKey: dashboardKey };
+  assert.ok((await prompt(dashboardOwner)).includes(marker));
+  assert.equal(read.mock.callCount(), 1);
+
+  // 2. Dashboard session with verified devicePin + senderId (audience absent) injects preferences
+  const pinned = boot({ api: { pluginConfig: { ownerDeviceId } } });
+  const dashboardPinned = {
+    ...webchat,
+    sessionKey: dashboardKey,
+    chatId: dashboardKey,
+    channelId: dashboardKey,
+  };
+  assert.ok((await prompt(dashboardPinned, pinned)).includes(marker));
+  assert.equal(read.mock.callCount(), 2);
+
+  // 3. Group, cron, subagent, malformed dashboard key, and non-owner remain blocked
+  for (const blocked of [
+    { ...owner, sessionKey: "agent:main:group:dashboard-550e8400-e29b-41d4-a716-446655440000" },
+    { ...owner, sessionKey: "agent:main:cron:550e8400-e29b-41d4-a716-446655440000" },
+    { ...owner, sessionKey: "agent:main:subagent:550e8400-e29b-41d4-a716-446655440000" },
+    { ...owner, sessionKey: "agent:main:dashboard:not_valid_uuid!" },
+    { ...owner, sessionKey: dashboardKey, memoryAudience: { kind: "conversation", agentId: "main" } },
+    { ...owner, sessionKey: dashboardKey, memoryAudience: { kind: "owner-private", agentId: "other" } },
+    { ...dashboardPinned, requesterDeviceId: "b".repeat(64) },
+  ]) {
+    assert.equal((await prompt(blocked, pinned)).includes(marker), false, blocked.sessionKey);
+  }
+  assert.equal(read.mock.callCount(), 2);
+
+  // 4. Dashboard session without memoryAudience when channel is undefined and channelId is "dashboard"
+  const dashboardChannelIdOnly = {
+    ...webchat,
+    channel: undefined,
+    channelId: "dashboard",
+    sessionKey: dashboardKey,
+    chatId: dashboardKey,
+  };
+  assert.ok((await prompt(dashboardChannelIdOnly, pinned)).includes(marker));
+  assert.equal(read.mock.callCount(), 3);
+
+  // Conflicting chatId or missing devicePin/owner must still be rejected
+  assert.equal(
+    (await prompt({ ...dashboardChannelIdOnly, chatId: "other-chat" }, pinned)).includes(marker),
+    false,
+  );
+  assert.equal(
+    (await prompt({ ...dashboardChannelIdOnly, channelContext: { sender: { id: "cli" }, chat: { id: "other-chat" } } }, pinned)).includes(marker),
+    false,
+  );
+  assert.equal(
+    (await prompt({ ...dashboardChannelIdOnly, requesterDeviceId: undefined }, pinned)).includes(marker),
+    false,
+  );
+  assert.equal(
+    (await prompt(dashboardChannelIdOnly, app)).includes(marker),
+    false,
+  );
+  assert.equal(read.mock.callCount(), 3);
+});

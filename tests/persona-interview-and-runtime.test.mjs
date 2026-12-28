@@ -78,13 +78,15 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     const statusBefore = JSON.parse((await personaCmd({ args: "status", agentId: "main", sessionKey: "agent:main:rt" })).text);
     assert.equal(statusBefore.managed, false);
 
-    const initMsg = (await personaCmd({ args: "init --en", agentId: "main", sessionKey: "agent:main:rt" })).text;
-    assert.match(initMsg, /1\. INTJ/);
+    const initEnMsg = (await personaCmd({ args: "init --en", agentId: "main", sessionKey: "agent:main:rt" })).text;
+    assert.match(initEnMsg, /MBTI/i);
+    const initMsg = (await personaCmd({ args: "init", agentId: "main", sessionKey: "agent:main:rt" })).text;
+    assert.match(initMsg, /MBTI/i);
 
     const tools = toolFactories[0](ctx);
     const interview = tools.find((tool) => tool.name === "persona_interview_advance");
-    assert.equal(interview.parameters.properties.choice.type, "string");
-    assert.equal(interview.parameters.properties.user_facts, undefined);
+    assert.equal(interview.parameters.properties.human_mbti.type, "string");
+    assert.equal(interview.parameters.properties.user_facts.type, "object");
     const first = await completeInterview(tools, { start: false });
     const files = withSample(buildValidDraftFiles(), first);
     const initApproval = await btc({ toolName: "persona_commit_initialization", params: commitInput(files) }, ctx);
@@ -121,7 +123,7 @@ test("runtime hooks (before_tool_call, before_prompt_build) and /persona command
     assert.deepEqual((await toolDoctor.execute("doctor", {})).details, doctor);
     const trigger = await bpb({ prompt: "初始化人格" }, ctx);
     assert.match(trigger.prependSystemContext, /PERSONA_INIT_TRIGGER mode=rebuild/);
-    assert.match(trigger.prependSystemContext, /mode: "rebuild"/);
+    assert.match(trigger.prependSystemContext, /Step 0/);
 
     fs.appendFileSync(identityPath, "- Avatar: assets/owned-by-user.png\n", "utf8");
     const second = await completeInterview(tools, { mode: "rebuild", human: "ENTP", name: "Clara", age: 30, closeness: "reserved" });
@@ -330,7 +332,7 @@ test("before_prompt_build injects 6-domain evolution deltas and respects enableP
     const current = await bpb({ prompt: "今天在忙什么" }, owner);
     assert.equal(current.prependSystemContext, res.prependSystemContext);
     assert.match(current.prependContext, /\[PERSONA_INTERACTION_V1\]/);
-    assert.equal(current.prependContext.split("\n- ").length, 3);
+    assert.equal(current.prependContext.split("\n- ").length, 6);
     assert.equal(hooks.some((h) => h.name === "before_model_request"), false);
     fs.writeFileSync(path.join(workspaceDir, "USER.md"), Buffer.from([0xff]));
     assert.deepEqual(await bpb({ prompt: "今天在忙什么" }, owner), res);
@@ -395,24 +397,21 @@ test("interview edge paths, session extension project/cleanup, and /persona comm
     api.config.agents.defaults.workspace = path.join(workspaceDir, "changed");
     assert.equal(ext.project({ sessionKey: sk }), undefined);
     api.config.agents.defaults.workspace = workspaceDir;
-    const declined = await runtime.interviewManager.advance(sk, { action: "choose", question: "overwrite", choice: "B" });
+    const declined = await runtime.interviewManager.advance(sk, { action: "confirm_overwrite", confirmed: false });
     assert.equal(declined.ok, true);
     assert.equal(ext.project({ sessionKey: sk }), undefined);
 
     await runtime.interviewManager.advance(sk, { action: "start", mode: "init", existingTargets: [] });
-    const choose = (question, choice) => runtime.interviewManager.advance(sk, { action: "choose", question, choice });
-    await choose("type", "INTJ");
-    await choose("partner", "A");
-    await choose("gender", "B");
-    assert.equal((await choose("name", "Unknown Name")).ok, false);
-    await choose("name", "Iris");
-    assert.equal((await choose("age_group", "12")).ok, false);
-    assert.equal((await choose("age_group", "25.5")).ok, false);
-    await choose("age_group", "D");
-    await choose("age", "25");
-    assert.equal((await choose("expressiveness", "A")).ok, false);
-    await choose("first_need_when_distressed", "D");
-    const still7 = await choose("address", "Call me Lin");
+    await runtime.interviewManager.advance(sk, { action: "set_human_mbti", human_mbti: "INTJ" });
+    await runtime.interviewManager.advance(sk, { action: "set_gender", gender: "Female" });
+    assert.equal((await runtime.interviewManager.advance(sk, { action: "set_name", persona_name: "<bad>" })).ok, false);
+    await runtime.interviewManager.advance(sk, { action: "set_name", persona_name: "Iris" });
+    assert.equal((await runtime.interviewManager.advance(sk, { action: "set_age", persona_age: 12 })).ok, false);
+    assert.equal((await runtime.interviewManager.advance(sk, { action: "set_age", persona_age: 25.5 })).ok, false);
+    await runtime.interviewManager.advance(sk, { action: "set_age", persona_age: 25 });
+    assert.equal((await runtime.interviewManager.advance(sk, { action: "set_support_mode", support_field: "expressiveness", support_value: "invalid" })).ok, false);
+    await runtime.interviewManager.advance(sk, { action: "set_support_mode", skip_remaining: true });
+    const still7 = await runtime.interviewManager.advance(sk, { action: "set_user_facts", user_facts: { call_them: "Lin" } });
     assert.equal(still7.ok, false);
     assert.equal(still7.state.step, 7);
     await ext.cleanup({ sessionKey: sk });

@@ -1,29 +1,44 @@
 import { randomUUID } from "node:crypto";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/core";
-import { drawSample } from "../sampling/persona_sample";
+import {
+  nextMissingSupportField,
+  SUPPORT_MODE_ORDER,
+} from "../contracts/support_reception";
 import { listExistingWorkspaceTargets } from "../profile/workspace_files";
+import { drawSample } from "../sampling/persona_sample";
 import type { KeyedStoreV2Like } from "../storage/keyed_store_adapter";
-import type {
-  InterviewSessionState,
-} from "../types/persona_contract";
+import type { InterviewSessionState } from "../types/persona_contract";
+import { draftingBrief, readInterviewReference } from "./drafting";
 import {
   buildActiveInterviewInjection,
   buildEvolutionDeltaPromptNote,
   detectExplicitInitIntent,
+  formatInterviewStartMessage,
   inspectUserMdGaps,
 } from "./interview_prompts";
-import { choose, renderMenu } from "./choices";
-export { nextMissingSupportField, SUPPORT_MODE_ORDER } from "../contracts/support_reception";
-import { draftingBrief, readInterviewReference } from "./drafting";
+import {
+  applyStepAction,
+  INTERVIEW_ACTIONS,
+  type InterviewAdvanceInput,
+  type JumpableInterviewStep,
+} from "./interview_transitions";
 import { resolvePluginRootDir } from "./mbti_lookup";
 
 export {
   buildEvolutionDeltaPromptNote,
   detectExplicitInitIntent,
   inspectUserMdGaps,
+  INTERVIEW_ACTIONS,
+  nextMissingSupportField,
+  SUPPORT_MODE_ORDER,
+  type InterviewAdvanceInput,
+  type JumpableInterviewStep,
 };
 
-export function resolveInterviewStart(workspaceDir: string, requested: InterviewSessionState["mode"] = "init") {
+export function resolveInterviewStart(
+  workspaceDir: string,
+  requested: InterviewSessionState["mode"] = "init",
+) {
   const existingTargets = listExistingWorkspaceTargets(workspaceDir);
   const mode: InterviewSessionState["mode"] = existingTargets.length > 0 ? "rebuild" : requested;
   return { mode, existingTargets };
@@ -31,28 +46,6 @@ export function resolveInterviewStart(workspaceDir: string, requested: Interview
 
 export const LEGACY_INTERVIEW_MESSAGE =
   "An older interview has no workspace binding. Ask the user to run /persona resume to keep answers or /persona init to restart. Never replay consent.";
-
-export const INTERVIEW_ACTIONS = [
-  "start",
-  "choose",
-  "cancel",
-  "status",
-] as const;
-
-export interface InterviewAdvanceInput {
-  action: (typeof INTERVIEW_ACTIONS)[number];
-  mode?: "init" | "rebuild";
-  language?: "zh" | "en";
-  existingTargets?: string[];
-  restart?: boolean;
-  requestedCity?: InterviewSessionState["requested_city"];
-  cityPool?: string;
-  sampleForDraft?: (state: InterviewSessionState) => Promise<NonNullable<InterviewSessionState["sample"]>>;
-  workspaceKey?: string;
-  question?: string;
-  choice?: string;
-  workspaceDir?: string;
-}
 
 export class InterviewStateManager {
   private readonly queue = new KeyedAsyncQueue();
@@ -140,7 +133,10 @@ export class InterviewStateManager {
     this.cache.delete(sessionKey);
   }
 
-  private async startSession(sessionKey: string, params: InterviewAdvanceInput): Promise<InterviewSessionState> {
+  private async startSession(
+    sessionKey: string,
+    params: InterviewAdvanceInput,
+  ): Promise<InterviewSessionState> {
     const existingTargets = params.existingTargets ?? [];
     const now = new Date().toISOString();
     const needsConfirm = existingTargets.length > 0;
@@ -162,12 +158,29 @@ export class InterviewStateManager {
     });
   }
 
-  async readyInterview(sessionKey: string, workspaceKey: string, mode?: InterviewSessionState["mode"]) {
+  async readyInterview(
+    sessionKey: string,
+    workspaceKey: string,
+    mode?: InterviewSessionState["mode"],
+  ) {
     const state = await this.getState(sessionKey);
-    if (!state?.active || !state.interview_id || !state.overwrite_confirmed || state.step !== 8 ||
-        (mode && state.mode !== mode) || state.workspace_key !== workspaceKey ||
-        !state.human_mbti || !state.persona_mbti || !state.persona_gender ||
-        !state.persona_name || !state.persona_age || !state.preview_confirmed || !state.sample) return undefined;
+    if (
+      !state?.active ||
+      !state.interview_id ||
+      !state.overwrite_confirmed ||
+      state.step !== 8 ||
+      (mode && state.mode !== mode) ||
+      state.workspace_key !== workspaceKey ||
+      !state.human_mbti ||
+      !state.persona_mbti ||
+      !state.persona_gender ||
+      !state.persona_name ||
+      !state.persona_age ||
+      !state.preview_confirmed ||
+      !state.sample
+    ) {
+      return undefined;
+    }
     return state;
   }
 
@@ -183,9 +196,13 @@ export class InterviewStateManager {
       if (!value?.active) return;
       const approval = update(value);
       if (!approval) return;
-      const next = { ...value, approval, updated_at: new Date().toISOString() };
+      const next = JSON.parse(
+        JSON.stringify({ ...value, approval, updated_at: new Date().toISOString() }),
+      ) as InterviewSessionState;
       const result = await this.store.compareAndApply(key, comparison, {
-        operation: "update", action: "set", value: next,
+        operation: "update",
+        action: "set",
+        value: next,
       });
       if (result.status !== "applied") return;
       this.cache.set(sessionKey, next);
@@ -201,7 +218,11 @@ export class InterviewStateManager {
     });
   }
 
-  async resolveApproval(sessionKey: string, id: string, decision: "allow-once" | "deny" | "timeout" | "cancelled") {
+  async resolveApproval(
+    sessionKey: string,
+    id: string,
+    decision: "allow-once" | "deny" | "timeout" | "cancelled",
+  ) {
     await this.updateApproval(sessionKey, ({ approval }) => {
       if (approval?.id !== id || approval.status !== "pending") return;
       return { ...approval, status: decision };
@@ -217,7 +238,11 @@ export class InterviewStateManager {
     return this.queue.enqueue(sessionKey, async () => {
       const state = await this.readyInterview(sessionKey, workspaceKey, mode);
       if (!state) {
-        return { ok: false, code: "interview_not_ready", reason: "Complete the matching interview through Step 8 first." };
+        return {
+          ok: false,
+          code: "interview_not_ready",
+          reason: "Complete the matching interview through Step 8 first.",
+        };
       }
       const result = await write(state);
       if (result.ok === true) {
@@ -225,7 +250,10 @@ export class InterviewStateManager {
           await this.removeSession(sessionKey);
         } catch {
           // The authoritative write succeeded. Keep its lifecycle event visible to the host.
-          return { ...result, interview_cleanup_warning: "Interview cleanup failed. Cancel the completed interview." };
+          return {
+            ...result,
+            interview_cleanup_warning: "Interview cleanup failed. Cancel the completed interview.",
+          };
         }
       }
       return result;
@@ -233,7 +261,12 @@ export class InterviewStateManager {
   }
 
   // Only an explicit slash command can bind an old, unscoped interview to this workspace.
-  async resumeLegacy(sessionKey: string, workspaceKey: string, workspaceDir: string, confirmed: boolean) {
+  async resumeLegacy(
+    sessionKey: string,
+    workspaceKey: string,
+    workspaceDir: string,
+    confirmed: boolean,
+  ) {
     return this.queue.enqueue(sessionKey, async () => {
       const old = await this.getState(sessionKey);
       if (!old?.active || old.workspace_key || old.interview_id) {
@@ -241,13 +274,27 @@ export class InterviewStateManager {
       }
       const { mode, existingTargets } = resolveInterviewStart(workspaceDir, old.mode);
       if (existingTargets.length && !confirmed) {
-        return { ok: false, code: "overwrite_confirmation_required", existingTargets,
-          message: "确认沿用旧采访回答并重写 SOUL.md、MEMORY.md、USER.md、persona/PERSONA_PROFILE.md，且仅更新 IDENTITY.md 托管字段，请本人发送 /persona resume --confirm-overwrite。" };
+        return {
+          ok: false,
+          code: "overwrite_confirmation_required",
+          existingTargets,
+          message:
+            "确认沿用旧采访回答并重写 SOUL.md、persona/PERSONA_PROFILE.md，且定点更新 IDENTITY.md、USER.md、MEMORY.md 托管区域，请本人发送 /persona resume --confirm-overwrite。",
+        };
       }
       const state = await this.saveState(sessionKey, {
-        ...old, mode, interview_id: randomUUID(), workspace_key: workspaceKey, existing_targets: existingTargets,
-        sample: undefined, requested_city: undefined, city_pool: undefined, approval: undefined,
-        preview_confirmed: false, overwrite_confirmed: true, step: old.step === 0 ? 1 : old.step,
+        ...old,
+        mode,
+        interview_id: randomUUID(),
+        workspace_key: workspaceKey,
+        existing_targets: existingTargets,
+        sample: undefined,
+        requested_city: undefined,
+        city_pool: undefined,
+        approval: undefined,
+        preview_confirmed: false,
+        overwrite_confirmed: true,
+        step: old.step === 0 ? 1 : old.step,
       });
       return { ok: true, mode, step: state.step };
     });
@@ -257,16 +304,29 @@ export class InterviewStateManager {
     return this.queue.enqueue(sessionKey, () => this.advanceStep(sessionKey, input));
   }
 
-  private async lockSample(sessionKey: string, state: InterviewSessionState, input: InterviewAdvanceInput) {
+  private async lockSample(
+    sessionKey: string,
+    state: InterviewSessionState,
+    input: InterviewAdvanceInput,
+  ) {
     const key = this.keyForSession(sessionKey);
     const { value, comparison } = await this.store.observe(key);
-    if (!value || value.interview_id !== state.interview_id || value.updated_at !== state.updated_at || value.sample) {
+    if (
+      !value ||
+      value.interview_id !== state.interview_id ||
+      value.updated_at !== state.updated_at ||
+      value.sample
+    ) {
       throw new Error("Interview changed. Read status before drafting.");
     }
     const sample = input.sampleForDraft ? await input.sampleForDraft(state) : drawSample(state);
-    const next = { ...state, sample, updated_at: new Date().toISOString() };
+    const next = JSON.parse(
+      JSON.stringify({ ...state, sample, updated_at: new Date().toISOString() }),
+    ) as InterviewSessionState;
     const result = await this.store.compareAndApply(key, comparison, {
-      operation: "update", action: "set", value: next,
+      operation: "update",
+      action: "set",
+      value: next,
     });
     if (result.status !== "applied") throw new Error("Interview changed. Read status before drafting.");
     this.cache.set(sessionKey, structuredClone(next));
@@ -278,33 +338,47 @@ export class InterviewStateManager {
     input: InterviewAdvanceInput,
   ): Promise<{ ok: boolean; state?: InterviewSessionState; message: string }> {
     const current = await this.getState(sessionKey);
-    if (current?.active && !current.workspace_key && !current.interview_id && input.workspaceKey &&
-        !input.restart) {
+    if (
+      current?.active &&
+      !current.workspace_key &&
+      !current.interview_id &&
+      input.workspaceKey &&
+      !input.restart
+    ) {
       return { ok: false, message: LEGACY_INTERVIEW_MESSAGE };
     }
+
     if (input.action === "start") {
-      if (current?.active && input.workspaceKey && current.workspace_key !== input.workspaceKey && !input.restart) {
+      if (
+        current?.active &&
+        input.workspaceKey &&
+        current.workspace_key !== input.workspaceKey &&
+        !input.restart
+      ) {
         return { ok: false, message: "Workspace changed. Use /persona init to restart." };
       }
       const state = await this.startSession(sessionKey, input);
-      return {
-        ok: true,
-        state,
-        message: renderMenu(state),
-      };
+      return { ok: true, state, message: formatInterviewStartMessage(state) };
     }
 
     if (current && input.workspaceKey && current.workspace_key !== input.workspaceKey) {
       return { ok: false, message: "Workspace changed. Start a new interview." };
     }
+
     if (input.action === "status") {
+      if (!current?.active) {
+        return { ok: true, message: "No active persona interview in this session." };
+      }
+      const next =
+        current.step === 8 && current.preview_confirmed && !current.sample
+          ? await this.lockSample(sessionKey, current, input)
+          : current;
       return {
         ok: true,
-        state: current?.active && current.step === 8 && current.preview_confirmed && !current.sample
-          ? await this.lockSample(sessionKey, current, input) : current,
-        message: current?.active
-          ? renderMenu(current) || "Confirmed. Prepare the draft."
-          : "No active persona interview in this session.",
+        state: next,
+        message: next.preview_confirmed
+          ? "Preview confirmed and sample locked. Proceed with drafting."
+          : `Interview active at Step ${next.step} (${next.mode}).`,
       };
     }
 
@@ -317,29 +391,45 @@ export class InterviewStateManager {
       return { ok: false, message: "No active persona interview session. Call start first." };
     }
 
-    const choice = input.action === "choose" && input.question && input.choice
-      ? choose(current, input.question, input.choice, this.pluginRootDir, input.workspaceDir)
-      : undefined;
-    if (!choice) return { ok: false, state: current, message: renderMenu(current) || "No pending question." };
-    if (choice === "cancel") {
-      await this.removeSession(sessionKey);
-      return { ok: true, message: current.interview_language === "zh" ? "已取消，档案未改动。" : "Cancelled. No files changed." };
+    const outcome = applyStepAction(
+      current,
+      input as InterviewAdvanceInput & { action: Exclude<InterviewAdvanceInput["action"], "start" | "status" | "cancel"> },
+      this.pluginRootDir,
+    );
+    if (outcome.kind === "error") {
+      return { ok: false, state: outcome.state, message: outcome.message };
     }
-    const next = choice.preview_confirmed
-      ? await this.lockSample(sessionKey, choice, input)
-      : await this.saveState(sessionKey, choice);
-    return { ok: true, state: next, message: renderMenu(next) || "Preview confirmed. Draft and preflight before submitting." };
+    if (outcome.kind === "cancel") {
+      await this.removeSession(sessionKey);
+      return { ok: true, message: outcome.message };
+    }
+    if (outcome.kind === "confirm_preview") {
+      const next = current.sample
+        ? await this.saveState(sessionKey, outcome.state)
+        : await this.lockSample(sessionKey, outcome.state, input);
+      return { ok: true, state: next, message: outcome.message };
+    }
+    const next = await this.saveState(sessionKey, outcome.state);
+    return { ok: true, state: next, message: outcome.message };
   }
 
   draftingBrief(state: InterviewSessionState) {
     return draftingBrief(state, this.pluginRootDir);
   }
 
-  async readReference(sessionKey: string, workspaceKey: string, reference: unknown, page: unknown) {
-    const state = reference === "initialization_flow"
-      ? await this.getState(sessionKey)
-      : await this.readyInterview(sessionKey, workspaceKey);
-    if (!state?.active || state.workspace_key !== workspaceKey) return { ok: false, code: "interview_not_ready" };
+  async readReference(
+    sessionKey: string,
+    workspaceKey: string,
+    reference: unknown,
+    page: unknown,
+  ) {
+    const state =
+      reference === "initialization_flow"
+        ? await this.getState(sessionKey)
+        : await this.readyInterview(sessionKey, workspaceKey);
+    if (!state?.active || state.workspace_key !== workspaceKey) {
+      return { ok: false, code: "interview_not_ready" };
+    }
     return readInterviewReference(this.pluginRootDir, reference, page, state);
   }
 

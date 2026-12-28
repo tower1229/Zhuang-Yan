@@ -44,7 +44,7 @@ openclaw plugins inspect persona-plugin --runtime
 ## 完成一次访谈
 
 1. **选择起点。** 新建使用 `/persona init`。如果想保留旧版人物，先看[接管步骤](#故障恢复与升级)。已受管且只想改接收偏好时，直接编辑 [USER 区块](protocols/interaction-preferences/v1/guide.zh-CN.md#改一个选项)。
-2. **核对覆盖范围。** 发现已有目标会进入重建。PROFILE、SOUL、MEMORY 和 USER 整份重写，IDENTITY 只更新受管字段。确认前备份手工内容。采访过程中出现新的目标文件也要重新确认。
+2. **核对覆盖范围。** 发现已有目标会进入重建。SOUL 和 persona/PERSONA_PROFILE.md 整份重写，IDENTITY（保留 Avatar/Appearance）、USER（保留已有 Notes）与 MEMORY（仅更新 BEGIN/END 受管块，保留标记外长期记忆）仅定点更新受管区域。确认前备份手工内容。采访过程中出现新的目标文件也要重新确认。
 3. **在同一会话逐题回答。** 确定人物后，依次回答五项接收偏好，再补充称呼、代词和需要记住的边界。进入起草阶段时锁定素材，改稿和审批重试沿用同一份抽样。
 4. **审阅并批准。** 本地预检通过后才会申请本次写入。用 `/persona status` 查看 `active_interview.approval`。等待中的请求不要重复提交。`cancelled`、`timeout` 或 `deny` 表示请求已结束，可明确要求用本轮答案重新申请。可选模型审校在批准后执行。
 5. **确认结果。** 只有工具明确返回成功、给出新版本并完成文件同步，才算本次建档完成。用 `/persona doctor` 复查。如果文件尚未写完，先恢复。

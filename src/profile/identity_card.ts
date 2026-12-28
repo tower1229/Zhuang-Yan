@@ -61,16 +61,26 @@ function patchFields(
   }
   const seen = new Set<IdentityKey>();
   const eol = content.includes("\r\n") ? "\r\n" : "\n";
-  const lines = content.split(/(?<=\n)/).map((line) => {
+  const lines: string[] = [];
+  let skipNextBlankAfterHeading = false;
+  for (const line of content.split(/(?<=\n)/)) {
     if (removeLegacyHeading && /^# (IDENTITY\.md - Who Am I\?|USER\.md - About Your Human)$/u.test(line.trim())) {
-      return "";
+      skipNextBlankAfterHeading = true;
+      continue;
+    }
+    if (skipNextBlankAfterHeading) {
+      skipNextBlankAfterHeading = false;
+      if (line.trim() === "") continue;
     }
     const key = parseIdentityLine(line)?.key;
-    if (!key || !updates.has(key)) return line;
-    if (seen.has(key)) return "";
+    if (!key || !updates.has(key)) {
+      lines.push(line);
+      continue;
+    }
+    if (seen.has(key)) continue;
     seen.add(key);
-    return updates.get(key) + (line.match(/\r?\n$/)?.[0] ?? "");
-  });
+    lines.push(updates.get(key) + (line.match(/\r?\n$/)?.[0] ?? ""));
+  }
   const current = lines.join("");
   const missing = fields.filter(([key]) => !seen.has(key));
   if (!missing.length) return current;

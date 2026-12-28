@@ -4,7 +4,7 @@
 
 ## 按变化选择验证
 
-选择题由 `references/protocols/choices.json` 和 `src/interview/` 定义，`before_dispatch` 处理菜单。用 `tests/choice-interview.test.mjs` 检查 MBTI 推荐、手选以及跳过一题或两题。初始城市和迁居由 `src/contracts/home.ts` 核实，改动城市目录后运行 `tests/verified-cities.test.mjs` 对应的测试，并核对三个项目的目录一致。
+语义访谈由 `src/interview/interview_state.ts`、`src/interview/interview_transitions.ts`、`src/interview/interview_prompts.ts` 和 `src/interview/drafting.ts` 定义。用 `tests/persona-interview-v2.test.mjs` 检查直输 MBTI、年龄、自定义中英文名、动态候选名与 5 维偏好复用。初始城市和迁居由 `src/contracts/home.ts` 核实，改动城市目录后运行 `tests/verified-cities.test.mjs` 对应的测试，并核对三个项目的目录一致。
 
 - **初始化、重建与恢复**。沿 `PersonaLifecycleService` 追踪 `openKeyedStoreV2` 修订号、并发写入和工作区文件投影。检查 Agent 与工作区绑定，覆盖冲突、投影失败和恢复，避免直接修改受管档案。见 `tests/persona-store.test.mjs` 和 `tests/persona-recovery.test.mjs`。
 - **跨插件演化**。从 `src/runtime/after_tool_call_effect.ts` 核实 Her 的 `timeline_transition` 结果如何被校验和去重。区分短期场景和已确认的长期变更。对失败、重复和错误 Agent 的事件验证不会误写。见 `tests/persona-evolution.test.mjs`。

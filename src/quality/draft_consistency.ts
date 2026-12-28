@@ -1,5 +1,6 @@
 import { MAX_USER_MD_BYTES, parseSupportReceptionBlock, SUPPORT_MODE_ORDER } from "../contracts/support_reception";
 import { extractIdentityFields } from "../profile/identity_card";
+import { patchUserManagedFields } from "../profile/user_file";
 import type { InterviewSessionState, PersonaContractV1 } from "../types/persona_contract";
 
 function equalFact(a: string, b: string): boolean {
@@ -7,7 +8,7 @@ function equalFact(a: string, b: string): boolean {
 }
 
 function userValue(text: string, field: string): string | undefined {
-  const matches = [...text.matchAll(new RegExp(`^[ \\t]*- ${field}:[ \\t]*(.*)$`, "gim"))];
+  const matches = [...text.matchAll(new RegExp(`^- ${field}:[ \\t]*(.*)$`, "gim"))];
   return matches.length === 1 ? matches[0][1].trim() : undefined;
 }
 
@@ -17,6 +18,7 @@ export function validateDraftConsistency(
   contract: PersonaContractV1,
   errors: string[],
   interview?: InterviewSessionState,
+  existingUserText?: string,
 ) {
   const card = extractIdentityFields(identityText, errors);
   const identity = contract.identity;
@@ -45,15 +47,9 @@ export function validateDraftConsistency(
 
   const sample = interview?.sample;
   if (sample) {
-    const depth = sample.disposition;
     const motifs = [
       ...(sample.home_area ? [["base_environment", identity.base_environment,
         sample.country_code === "CN" ? sample.home_area : sample.country_code + "/" + sample.home_area] as const] : []),
-      ...(depth ? [
-        ["values", contract.soul.values.join("\n"), depth.drive],
-        ["cognitive_style", contract.soul.cognitive_style, depth.decision],
-        ["social_style", contract.soul.social_style, depth.conflict],
-      ] as const : []),
       ["occupation_style", identity.occupation_style, sample.occupation],
       ["base_environment", identity.base_environment, sample.environment],
       ["aesthetic_bias", contract.soul.aesthetic_bias, sample.aesthetic],
@@ -66,7 +62,16 @@ export function validateDraftConsistency(
     }
   }
 
-  if (Buffer.byteLength(userText) > MAX_USER_MD_BYTES) errors.push("USER.md exceeds the 256 KiB preference reader limit");
+  const userBytes = Buffer.byteLength(userText);
+  if (userBytes > MAX_USER_MD_BYTES) {
+    errors.push("USER.md exceeds the 256 KiB preference reader limit");
+  } else if (existingUserText) {
+    try {
+      patchUserManagedFields(existingUserText, userText);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
   if (!userText.trimStart().startsWith("- Name:")) errors.push('USER.md must start with "- Name:"');
   for (const [key, label] of [
     ["name", "Name"], ["call_them", "What to call them"], ["pronouns", "Pronouns"], ["timezone", "Timezone"],

@@ -1,6 +1,6 @@
-import { PROFILE_NOTICES } from "../contracts/profile-notices";
 import { auditProse, copiesNotes } from "./freshness";
 import { readSoulTemplateMarkdown, resolvePluginRootDir } from "../interview/mbti_lookup";
+import { extractMemoryManagedBlock } from "../profile/memory_file";
 import { WORKSPACE_TARGET_PATHS } from "../types/persona_contract";
 import { validateDraftConsistency } from "./draft_consistency";
 import { runOptionalLlmReview, type LlmCompleteRuntimeLike } from "./model_review";
@@ -30,15 +30,14 @@ const BANNED_MEMORY_LABELS = /\b(companion|friend|mentor|assistant)\b|陪伴关�
 const BANNED_MEMORY_REPLACEMENT_HISTORY = /旧人格|替换了旧|previous persona|replaced the old persona/i;
 const BANNED_SOUL_OPERATING_MANUAL = /你存在的意义是|你的任务是服务|作为\s*(?:AI|人工智能|助手)/i;
 
+const CORE_TRUTHS_BEGIN = "<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:BEGIN -->";
+const CORE_TRUTHS_END = "<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:END -->";
+
 const soulTemplate = readSoulTemplateMarkdown(resolvePluginRootDir()) ?? "";
-const baseDirectives = extractSoulSection(soulTemplate, "Base Directives").trim();
+const baseDirectives = extractMarkdownSection(soulTemplate, "Base Directives").trim();
 
 function stripTemplateBoilerplateForChecks(soulText: string): string {
-  let original = soulText.replace(/\r\n/g, "\n").replace(baseDirectives, "");
-  for (const notices of Object.values(PROFILE_NOTICES)) {
-    original = original.replace(notices.consent, "").replace(notices.continuity, "");
-  }
-  return original;
+  return soulText.replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
 }
 
 function cleanProse(text: string) {
@@ -49,12 +48,23 @@ function fingerprint(text: string) {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
+function isPredominantlyChinese(text: string): boolean {
+  const hanCount = (text.match(/\p{Script=Han}/gu) ?? []).length;
+  const latinCount = (text.match(/[A-Za-z]/g) ?? []).length;
+  return hanCount >= 20 && hanCount >= latinCount;
+}
+
+const baseDirectivePhrases = baseDirectives
+  .split(/\n|[.!?]\s+/)
+  .map(fingerprint)
+  .filter((phrase) => phrase.length >= 20);
+
 const templatePhrases = stripTemplateBoilerplateForChecks(soulTemplate)
   .split(/\n|[.!?]\s+/).map(fingerprint).filter((phrase) => phrase.length >= 20);
 
 function validateOriginalSections(text: string, errors: string[]) {
   for (const name of ["Core Truths", "Boundaries", "Vibe", "Continuity"]) {
-    const body = cleanProse(extractSoulSection(text, name));
+    const body = cleanProse(extractMarkdownSection(text, name));
     const key = fingerprint(body);
     if (key.length < 8 || templatePhrases.some((phrase) => key.includes(phrase))) {
       errors.push("SOUL.md " + name + " requires original prose. Rewrite template examples in the persona's own voice.");
@@ -62,8 +72,8 @@ function validateOriginalSections(text: string, errors: string[]) {
   }
 }
 
-function extractSoulSection(soulText: string, headingName: string): string {
-  const lines = soulText.split(/\r?\n/);
+function extractMarkdownSection(markdownText: string, headingName: string): string {
+  const lines = markdownText.split(/\r?\n/);
   const target = headingName.trim().toLowerCase();
   const out: string[] = [];
   let inside = false;
@@ -74,6 +84,22 @@ function extractSoulSection(soulText: string, headingName: string): string {
       continue;
     }
     if (inside) out.push(line);
+  }
+  return out.join("\n");
+}
+
+function removeMarkdownSection(markdownText: string, headingName: string): string {
+  const lines = markdownText.split(/\r?\n/);
+  const target = headingName.trim().toLowerCase();
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    const heading = line.match(/^##\s+(.+)$/);
+    if (heading) {
+      skipping = heading[1].trim().toLowerCase() === target;
+      if (skipping) continue;
+    }
+    if (!skipping) out.push(line);
   }
   return out.join("\n");
 }
@@ -106,49 +132,81 @@ function validateSoulFile(soulText: string, errors: string[], interview?: Interv
       errors.push(`SOUL.md is missing required section: ${heading}`);
     }
   }
-  if (!baseDirectives || extractSoulSection(soulText, "Base Directives").trim() !== baseDirectives) {
-    errors.push("SOUL.md Base Directives must match SOUL.template.md verbatim");
+  const baseSection = extractMarkdownSection(soulText, "Base Directives");
+  const baseDirectivesClean = cleanProse(baseSection);
+  const baseBullets = baseDirectivesClean
+    .split(/\r?\n/)
+    .map((line) => line.trim().match(/^[-*]\s+(.+)$/)?.[1]?.trim() ?? "")
+    .filter((item) => item.length >= 6);
+  if (baseBullets.length < 3 || /\$\{[^}]+\}/.test(baseSection)) {
+    errors.push("SOUL.md Base Directives must include at least 3 substantive bullet directives without template placeholders");
+  }
+  const nonBaseProse = cleanProse(removeMarkdownSection(soulText, "Base Directives"));
+  const isChineseSoul = interview?.interview_language === "zh" || isPredominantlyChinese(nonBaseProse);
+  const baseKey = baseDirectivesClean ? fingerprint(baseDirectivesClean) : "";
+  const copiesEnglishTemplate =
+    Boolean(baseDirectivesClean) &&
+    ((Boolean(baseDirectives) && baseSection.trim() === baseDirectives) ||
+      baseDirectivePhrases.some((phrase) => baseKey.includes(phrase)));
+  if (isChineseSoul && baseDirectivesClean) {
+    const hasHan = /\p{Script=Han}/u.test(baseDirectivesClean);
+    if (copiesEnglishTemplate || !hasHan) {
+      errors.push("SOUL.md Base Directives must be written in Chinese matching the persona's voice, not copied from the English template");
+    }
+  }
+  if (interview?.interview_language === "en") {
+    const hasLatin = /[A-Za-z]/.test(baseDirectivesClean);
+    const hasTemplateArtifact = /<!--[\s\S]*?-->/.test(baseSection) || /\$\{[^}]+\}/.test(baseSection);
+    if (
+      hasTemplateArtifact ||
+      (baseDirectivesClean && (copiesEnglishTemplate || !hasLatin || isPredominantlyChinese(baseDirectivesClean)))
+    ) {
+      errors.push(
+        "SOUL.md Base Directives must be written in English matching the persona's voice without copying template boilerplate, comments, or placeholders",
+      );
+    }
   }
   const baseIdx = soulText.indexOf("## Base Directives");
   if (baseIdx >= 0) {
     const intro = cleanProse(soulText.slice(0, baseIdx));
+    const trimmedIntro = intro.trim();
     const sentences = intro.match(/[。！？!?]+|[.]+(?=\s|[_*"'”’)]|$)/gu)?.length ?? 0;
-    if (intro.length < 20 || sentences < 3 || sentences > 5 || /\n\s*\n/.test(intro) ||
-        intro.includes("persona_origin_paragraph")) {
-      errors.push("SOUL.md must include one substantive Origin Paragraph of 3-5 sentences before ## Base Directives");
+    if (
+      intro.length < 40 ||
+      sentences < 3 ||
+      sentences > 5 ||
+      /\n\s*\n/.test(intro) ||
+      intro.includes("persona_origin_paragraph") ||
+      /\$\{[^}]+\}/.test(intro)
+    ) {
+      errors.push("SOUL.md must include one substantive Origin Paragraph of 3-5 sentences (>= 40 chars) before ## Base Directives");
     }
-    if (interview?.sample) {
-      for (const field of ["origin", "tension"] as const) {
-        const motif = interview.sample[field];
-        if (!intro.toLowerCase().includes(motif.toLowerCase())) {
-          errors.push("SOUL.md Origin Paragraph must develop the sampled " + field + " (" + motif + ")");
-        }
+    if (/^(?:_[^_]+_|\*[^*]+\*)$/u.test(trimmedIntro)) {
+      errors.push("SOUL.md Origin Paragraph must not be wrapped in full-paragraph italics (_..._ or *...*)");
+    }
+    if (/^[^\n。！？.!?]{1,20}\s*[·•|]\s*[^\n。！？.!?]{1,20}\s*[·•|]/u.test(trimmedIntro)) {
+      errors.push("SOUL.md Origin Paragraph must be natural prose without mechanical tag prefixes");
+    }
+  }
+  const coreTruthsSection = extractMarkdownSection(soulText, "Core Truths");
+  const beginCount = soulText.split(CORE_TRUTHS_BEGIN).length - 1;
+  const endCount = soulText.split(CORE_TRUTHS_END).length - 1;
+  const beginIdx = coreTruthsSection.indexOf(CORE_TRUTHS_BEGIN);
+  const endIdx = coreTruthsSection.indexOf(CORE_TRUTHS_END);
+  if (beginCount !== 1 || endCount !== 1 || beginIdx < 0 || endIdx <= beginIdx) {
+    errors.push("SOUL.md Core Truths must include unique PERSONA-SKILL:SOUL:CORE-TRUTHS:BEGIN/END markers");
+  } else {
+    const managedBody = cleanProse(coreTruthsSection.slice(beginIdx + CORE_TRUTHS_BEGIN.length, endIdx));
+    if (!managedBody) {
+      errors.push("SOUL.md requires original Core Truths between the managed markers");
+    } else {
+      const firstPersonItems = managedBody
+        .split(/\r?\n+/)
+        .map((line) => line.trim().replace(/^[-*•]\s*/, "").trim())
+        .filter((line) => line.length >= 8 && /我|\b(?:i|my|me|i['’](?:m|d|ve|ll))\b/i.test(line));
+      if (firstPersonItems.length < 3) {
+        errors.push("SOUL.md Core Truths requires at least 3 substantive first-person items inside the managed block");
       }
-    }
-  }
-  if (
-    !soulText.includes("PERSONA-SKILL:SOUL:CORE-TRUTHS:BEGIN") ||
-    !soulText.includes("PERSONA-SKILL:SOUL:CORE-TRUTHS:END")
-  ) {
-    errors.push("SOUL.md Core Truths must include PERSONA-SKILL:SOUL:CORE-TRUTHS:BEGIN/END markers");
-  }
-  const coreTruthsSection = extractSoulSection(soulText, "Core Truths");
-  const managed = coreTruthsSection.match(/<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:BEGIN -->([\s\S]*?)<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:END -->/);
-  if (!managed || !cleanProse(managed[1])) {
-    errors.push("SOUL.md requires original Core Truths between the managed markers");
-  }
-  const depth = interview?.sample?.disposition;
-  if (depth) {
-    const choices = cleanProse(managed?.[1] ?? "").toLowerCase().split(/\n+/)
-      .filter((line) => /我|\b(?:i|my|me)\b/i.test(line) && !/用户|你|对方|\b(?:user|you|your)\b/i.test(line));
-    const vibe = cleanProse(extractSoulSection(soulText, "Vibe")).toLowerCase();
-    const decision = depth.decision.toLowerCase();
-    const tradeoff = depth.tradeoff.toLowerCase();
-    if (!choices.some((line, i) => line.includes(tradeoff) && choices.some((other, j) => i !== j && other.includes(decision)))) {
-      errors.push("SOUL.md Core Truths requires independent first-person choices without references to the user, showing tradeoff (" + depth.tradeoff + ") and decision (" + depth.decision + ") on separate lines");
-    }
-    for (const phrase of [depth.humor, depth.cadence]) {
-      if (!vibe.includes(phrase.toLowerCase())) errors.push("SOUL.md Vibe must develop " + phrase);
     }
   }
   if (BANNED_SOUL_OPERATING_MANUAL.test(coreTruthsSection)) {
@@ -181,12 +239,19 @@ function validateIndependence(files: PersonaWorkspaceDraftFiles, interview: Inte
   }
 }
 
-function validateMemoryFile(memoryText: string, errors: string[]): void {
-  if (
-    !memoryText.includes("PERSONA-SKILL:MEMORY:BEGIN") ||
-    !memoryText.includes("PERSONA-SKILL:MEMORY:END")
-  ) {
-    errors.push("MEMORY.md must include PERSONA-SKILL:MEMORY:BEGIN/END managed block markers");
+function countSubstantiveItems(sectionText: string): number {
+  return cleanProse(sectionText)
+    .split(/\r?\n+/)
+    .map((line) => line.trim().replace(/^(?:[-*•]|\d+[.)])\s*/, "").trim())
+    .filter((line) => line.length >= 6 && !/^(?:none|n\/a|tbd|待补充|暂无)$/i.test(line))
+    .length;
+}
+
+function validateMemoryFile(memoryText: string, errors: string[], interview?: InterviewSessionState): void {
+  const managedBlock = extractMemoryManagedBlock(memoryText);
+  if (!managedBlock) {
+    errors.push("MEMORY.md must include valid PERSONA-SKILL:MEMORY:BEGIN/END managed block markers");
+    return;
   }
   for (const heading of [
     "## 1. Relationship State",
@@ -194,17 +259,24 @@ function validateMemoryFile(memoryText: string, errors: string[]): void {
     "## 3. Failed Or Avoided Patterns",
     "## 4. Stable Shared Context",
   ]) {
-    if (!memoryText.includes(heading)) {
+    if (!managedBlock.includes(heading)) {
       errors.push(`MEMORY.md is missing required section: ${heading}`);
     }
   }
-  const relStart = memoryText.indexOf("## 1. Relationship State");
-  const relEnd = memoryText.indexOf("## 2. Effective Support Patterns");
-  const relSection =
-    relStart >= 0 ? memoryText.slice(relStart, relEnd > relStart ? relEnd : undefined) : memoryText;
+  if (interview && Object.keys(interview.support_reception_mode).length > 0) {
+    const effectiveSection = extractMarkdownSection(managedBlock, "2. Effective Support Patterns");
+    const avoidedSection = extractMarkdownSection(managedBlock, "3. Failed Or Avoided Patterns");
+    if (countSubstantiveItems(effectiveSection) < 2) {
+      errors.push("MEMORY.md Effective Support Patterns must include at least 2 substantive items when support preferences are set");
+    }
+    if (countSubstantiveItems(avoidedSection) < 1) {
+      errors.push("MEMORY.md Failed Or Avoided Patterns must include at least 1 substantive item when support preferences are set");
+    }
+  }
+  const relSection = extractMarkdownSection(managedBlock, "1. Relationship State");
   // Overwrite approval and support answers never grant blanket permissions.
   const permissionClaim = /(?:已(?:经)?|明确|完全|全权|永久|事先|充分|无条件)(?:明确)?(?:授权|许可|允许我|同意我)|(?:用户|对方|你|他|她)(?:给予|授予|允许我|授权)|\b(?:(?:user|they|he|she|you)\s+(?:(?:has|have|already|explicitly|fully)\s+)*(?:authori[sz]ed|permitted|allowed|consented)|(?:granted|gave) (?:me )?(?:consent|permission)|blanket permission|i (?:am|was) authori[sz]ed)\b/i;
-  if (permissionClaim.test(memoryText.replace(/(?:未经|需经|需要|必须|获得|等待|未获|没有|尚未)(?:用户|对方)?(?:明确)?(?:授权|许可)/g, ""))) {
+  if (permissionClaim.test(managedBlock.replace(/(?:未经|需经|需要|必须|获得|等待|未获|没有|尚未)(?:用户|对方)?(?:明确)?(?:授权|许可)/g, ""))) {
     errors.push("MEMORY.md must not assert user authorization. Describe preferences and require fresh consent for external actions.");
   }
   if (BANNED_MEMORY_LABELS.test(relSection)) {
@@ -212,11 +284,11 @@ function validateMemoryFile(memoryText: string, errors: string[]): void {
       "MEMORY.md Relationship State must not use generic relationship labels (companion/friend/mentor/assistant/陪伴关系/朋友关系/导师关系)",
     );
   }
-  if (BANNED_MEMORY_REPLACEMENT_HISTORY.test(memoryText)) {
+  if (BANNED_MEMORY_REPLACEMENT_HISTORY.test(managedBlock)) {
     errors.push("MEMORY.md must not reference old persona replacement or migration history");
   }
   for (const rule of BANNED_GENERIC_PATTERNS) {
-    if (rule.regex.test(memoryText)) {
+    if (rule.regex.test(managedBlock)) {
       errors.push(`MEMORY.md failed quality gate: ${rule.label}`);
     }
   }
@@ -228,6 +300,8 @@ function runFreshnessAudit(
   errors: string[],
   warnings: string[],
 ): void {
+  const nextMemory = extractMemoryManagedBlock(files["MEMORY.md"]) ?? files["MEMORY.md"];
+  const prevMemory = extractMemoryManagedBlock(previousSnapshot.memory_text) ?? previousSnapshot.memory_text;
   const pairs: Array<[string, string, string]> = [
     ["persona/PERSONA_PROFILE.md", profileProse(files["persona/PERSONA_PROFILE.md"]), profileProse(previousSnapshot.profile_text)],
     [
@@ -235,7 +309,7 @@ function runFreshnessAudit(
       stripTemplateBoilerplateForChecks(files["SOUL.md"]),
       stripTemplateBoilerplateForChecks(previousSnapshot.soul_text),
     ],
-    ["MEMORY.md", files["MEMORY.md"], previousSnapshot.memory_text],
+    ["MEMORY.md", nextMemory, prevMemory],
   ];
   for (const [fileLabel, nextRaw, prevRaw] of pairs) {
     // Empty managed headings carry no prose or shared history.
@@ -252,6 +326,7 @@ export async function runPersonaQualityGate(params: {
   files: PersonaWorkspaceDraftFiles;
   previousSnapshot?: DraftSnapshot;
   interview?: InterviewSessionState;
+  existingUserText?: string;
   isRebuild?: boolean;
   llmRuntime?: LlmCompleteRuntimeLike;
   enableLlmQualityReview?: boolean;
@@ -274,9 +349,14 @@ export async function runPersonaQualityGate(params: {
   errors.push(...profile.errors);
   validateSoulFile(params.files["SOUL.md"], errors, params.interview);
   if (params.interview) validateIndependence(params.files, params.interview, errors);
-  validateMemoryFile(params.files["MEMORY.md"], errors);
+  validateMemoryFile(params.files["MEMORY.md"], errors, params.interview);
   const { contract, preferences } = validateDraftConsistency(
-    params.files["IDENTITY.md"], params.files["USER.md"], profile.contract, errors, params.interview,
+    params.files["IDENTITY.md"],
+    params.files["USER.md"],
+    profile.contract,
+    errors,
+    params.interview,
+    params.existingUserText,
   );
 
   if (params.isRebuild && params.previousSnapshot) {

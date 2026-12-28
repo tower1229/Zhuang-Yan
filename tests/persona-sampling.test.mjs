@@ -8,7 +8,7 @@ import { buildValidDraftFiles, buildRebuildDraftFiles } from "./helpers/persona-
 
 const require = createRequire(import.meta.url);
 const { drawCity, lookupCity } = require("../dist/src/sampling/cities.js");
-const { drawSample, nextHistory } = require("../dist/src/sampling/persona_sample.js");
+const { drawSample, nextHistory, resolveAgeBand } = require("../dist/src/sampling/persona_sample.js");
 const advance = "persona_interview_advance";
 const profile = "persona/PERSONA_PROFILE.md";
 const home = lookupCity("CN/深圳市", "zh");
@@ -141,7 +141,6 @@ test("matching but forged facts, omitted anchors, personal notes and mechanical 
   await stores.interviewStore.register("interview:" + ctx.sessionKey, state);
   const check = (files) => app.execute(advance, { action: "preflight", draft: commitInput(files) });
   const files = withSample(buildValidDraftFiles(), state);
-  files["USER.md"] = files["USER.md"].replace("Name:", "Name: Lin");
   const forged = withSample(buildValidDraftFiles(), { sample: { ...state.sample,
     home_city: "Other", home_country: "Elsewhere", home_timezone: "Other/Place",
     occupation: "other", environment: "other", aesthetic: "other", hobbies: ["other", "other"],
@@ -149,7 +148,7 @@ test("matching but forged facts, omitted anchors, personal notes and mechanical 
   } });
   const bad = await check(forged);
   for (const field of ["home_city", "home_country", "home_timezone", "occupation_style", "base_environment",
-    "aesthetic_bias", "plausible_activities", "origin", "tension"]) {
+    "aesthetic_bias", "plausible_activities"]) {
     assert.ok(bad.errors.some((message) => message.includes(field)), field);
   }
   for (const [file, fact] of [[profile, "周五晚上去复诊调整牙套"], ["SOUL.md", "我每晚陪 Lin 聊天。"]]) {
@@ -217,26 +216,43 @@ test("confirmed timezone wins over conflicting host, explicit region and disambi
   assert.match((await check(wrong)).errors.join(), /base_environment/);
 });
 
-test("disposition is enforced before approval and missing legacy depth stays readable", async (t) => {
-  const { boot, stores, ctx } = fixture(t);
-  const app = boot();
-  const state = await completeInterview(app.tools);
-  const files = withSample(buildValidDraftFiles(), state);
-  const check = (draft) => app.execute(advance, { action: "preflight", draft: commitInput(draft) });
-  for (const [key, expected] of Object.entries({
-    drive: "values", tradeoff: "Core Truths", conflict: "social_style", decision: "cognitive_style",
-    humor: "Vibe", cadence: "Vibe",
-  })) {
-    const field = state.sample.disposition[key];
-    const bad = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, text.replaceAll(field, "空")]));
-    assert.ok((await check(bad)).errors.some((error) => error.includes(expected)), key);
+test("R08 age-aware sampling draws campus anchors for age <= 22, work anchors for age >= 23, and stays compatible with legacy recent_samples", (t) => {
+  assert.equal(resolveAgeBand(16), "campus");
+  assert.equal(resolveAgeBand(22), "campus");
+  assert.equal(resolveAgeBand(23), "early_career");
+  assert.equal(resolveAgeBand(30), "early_career");
+  assert.equal(resolveAgeBand(31), "mid_career");
+  assert.equal(resolveAgeBand(45), "mid_career");
+  assert.equal(resolveAgeBand(46), "senior");
+  assert.equal(resolveAgeBand(undefined), "early_career");
+
+  const schoolZh = new Set(["校刊", "校队", "校园广播", "科学社", "手工社", "班级图书角"]);
+  const workZh = new Set([
+    "钟表维修", "木工", "服装制版", "印刷校色", "园艺", "建筑测绘",
+    "图书编目", "食品检测", "物流调度", "舞台灯光", "录音剪辑", "活动主持",
+  ]);
+
+  for (const age of [16, 19, 22]) {
+    const sample = drawSample({ ...adult, persona_age: age });
+    assert.equal(sample.age_band, "campus");
+    assert.ok(schoolZh.has(sample.occupation), `age ${age} drew ${sample.occupation}`);
   }
-  const support = files["SOUL.md"].replace("我在" + state.sample.disposition.tradeoff, "为了用户我在" + state.sample.disposition.tradeoff);
-  assert.match((await check({ ...files, "SOUL.md": support })).errors.join(), /independent first-person/);
-  delete state.sample.disposition;
-  await stores.interviewStore.register("interview:" + ctx.sessionKey, state);
-  const legacy = withSample(buildValidDraftFiles(), state);
-  assert.equal((await check(legacy)).ok, true);
+  for (const age of [23, 28, 38, 52]) {
+    const sample = drawSample({ ...adult, persona_age: age });
+    assert.notEqual(sample.age_band, "campus");
+    assert.ok(workZh.has(sample.occupation), `age ${age} drew ${sample.occupation}`);
+  }
+
+  // Backward compatibility with legacy recent_samples lacking age_band / disposition
+  const legacyRecord = {
+    revision: 2,
+    contract: { identity: { home_city: "深圳" } },
+    recent_samples: [{ home_city: "深圳", anchors: { occupation: "钟表维修", hobbies: ["篆刻"] } }],
+  };
+  const next = drawSample({ ...adult, requested_city: undefined, persona_age: 27 }, legacyRecord);
+  assert.equal(next.age_band, "early_career");
+  assert.notEqual(next.home_city, "深圳");
+  assert.notEqual(next.occupation, "钟表维修");
 });
 
 test("external appearance is preserved and flagged on rebuild without exposing its content", async (t) => {

@@ -1,6 +1,6 @@
 ---
 name: persona-skill
-description: Explicitly invoked OpenClaw persona lifecycle management. Use only when the user's current message requests persona initialization/rebuild, or starts with "更新 PERSONA_PROFILE" and includes persona_update_data JSON. Initialization persistently rewrites SOUL.md, MEMORY.md, USER.md, and persona/PERSONA_PROFILE.md and patches managed IDENTITY.md fields after overwrite confirmation when existing targets are present.
+description: Explicitly invoked OpenClaw persona lifecycle management. Use only when the user's current message requests persona initialization/rebuild, or starts with "更新 PERSONA_PROFILE" and includes persona_update_data JSON. Initialization rewrites SOUL.md and persona/PERSONA_PROFILE.md and targetedly patches managed sections of IDENTITY.md (preserving Avatar/Appearance), USER.md (preserving Notes), and MEMORY.md (preserving external long-term memory outside BEGIN/END markers) after overwrite confirmation when existing targets are present.
 allowed-tools: Bash(node:*) Read Write
 metadata:
   openclaw:
@@ -31,13 +31,14 @@ metadata:
 
 ### 选项 B：人格初始化或重建
 
-- **触发指令**：用户要求初始化、重建、重置、重新生成人格，或命中下方“典型触发口令”。
+- **触发指令**：用户要求初始化、重建、重置、重新生成人格，或命中下方典型触发口令：
   - `initialize persona`
   - `rebuild persona`
   - `regenerate persona settings`
   - `run persona initialization`
   - `调用 persona 进行初始化`
-  - `初始化人格`。
+  - `初始化人格`
+  - `重建人格` / `重新生成人格` / `重置人格`
 - **执行逻辑**：遵循下方的 [全量初始化流程逻辑](#2-全量初始化流程逻辑)。
 
 ---
@@ -53,7 +54,9 @@ metadata:
 ### 持久写入授权
 
 - 初始化触发后、进入 Step 1 前，只检查五个目标路径是否存在，不读取其内容。
-- 如果任一目标已存在，必须先明确告知用户：`SOUL.md`、`MEMORY.md`、`USER.md`、`persona/PERSONA_PROFILE.md` 会被整文件重写，`IDENTITY.md` 只会更新托管字段；然后等待用户明确确认。
+- 如果任一目标已存在，必须先明确告知用户精确写入边界并等待确认：
+  - **整文件重写**：`SOUL.md`、`persona/PERSONA_PROFILE.md`
+  - **仅定点更新受管区域**：`IDENTITY.md`（保留 `Avatar` / `Appearance` 等第三方字段）、`USER.md`（保留已有 `Notes`）、`MEMORY.md`（仅更新 `<!-- PERSONA-SKILL:MEMORY:BEGIN/END -->` 受管块，保留标记外的长期记忆）
 - 用户未确认、拒绝或改换话题时，立即停止初始化，不读取旧人格内容，不写入任何目标文件。
 - 五个目标都不存在时，可以直接进入 Step 1；这属于首次创建，不是覆盖。
 - 这次确认只授权当前初始化会话中的五文件写入，不授权修改其他文件、执行外部操作或扩大工具范围。
@@ -62,40 +65,41 @@ metadata:
 
 **先确认模式。** 原生插件使用受管工具。只有确认未安装原生插件且工作区未受管时，才按独立 Skill 流程操作。状态无法核实时停止写入。
 
-1. 受管模式通过 `persona_interview_advance` 执行 `start`，已有采访用 `status` 继续。照抄当前菜单并等待用户选择。每次用 `choose` 提交原样选项和当前 `question`，禁止从自由文本推测答案。独立模式读取 [初始化流程](references/protocols/initialization-flow.md)。
+1. 受管模式通过 `persona_interview_advance` 按语义动作推进（`start`、`confirm_overwrite`、`set_human_mbti`、`set_gender`、`set_partner_mbti`、`set_name`、`set_age`、`set_support_mode`、`set_user_facts`、`confirm_preview`、`status`、`preflight`、`read_reference`、`cancel`）。独立模式读取[语义式初始化流程](references/protocols/initialization-flow.md)。
 2. 旧采访若同时缺少工作区绑定与采访 ID，请用户在原会话发送 `/persona resume`。需要覆盖时等待本人核对并确认。禁止重放旧授权或自行重启。
-3. 全程只出选择题。MBTI 推荐可手选覆盖。相处题最多两道，可全部跳过。资料留空无需追问。预览确认后才起草。
+3. 采访禁止超过 5 个选项的长菜单：MBTI 直接输入 4 位代码、性别二选一、搭档推荐与 3 个动态英文候选名合并呈现（支持换一批、自定义中英文名、直接改 MBTI）、年龄直接输入 `16–99` 整数、完整 5 维交互偏好每轮 1 项（重建时支持一键沿用已有 5 维偏好）、Step 7 展示保留的 `USER.md` 摘要并显式询问代词与 1 个可选备注问题、Step 8 以自然搭档视角呈现预览。
 
 #### 受管模式的 Step 8
 
-1. 预览确认后，使用本轮已锁定的实际搭档资料和生活抽样。直接调用对应的 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`，只传 `portrait`。用第一人称写生活细节、选择和语气，起源段落自然融入原样的 origin 和 tension。插件装配五份文件、执行预检并申请一次性审批。禁止在工具失败时改用直接写入。不要通过脚本调用。
-2. 遇到 `pending_tools`，等待原 `runId`。关闭本轮可能取消请求。拒绝、超时或取消后停止，等待用户明确要求重试。中断后先核实 `/persona status`。
-3. 若返回 `projection_pending`，说明尚未同步。先执行 `/persona doctor`，按提示重试同一批准稿或执行 `/persona recover`。不得重复提交新版本。
+1. 预览确认后，插件锁定本轮程序化抽样并注入 5 阶段起草合同（`name_resonance_profile` -> 年龄驱动 `life_stage` 与锁定抽样 -> 6 类 `Origin Arc` 压缩 -> 五文件分层合成 -> 预检与提交）。
+2. 可先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections } })` 预检五份草稿，修正全部错误后再调用对应的 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`，一次性传入 `{ profile, projections: { "SOUL.md", "MEMORY.md", "IDENTITY.md", "USER.md" } }`。`IDENTITY.md` 省略 `Avatar` / `Appearance`，由插件定点保留。禁止在工具失败时改用直接写入，不要通过脚本调用。
+3. 遇到 `pending_tools`，等待原 `runId`。关闭本轮可能取消请求。拒绝、超时或取消后停止，等待用户明确要求重试。中断后先核实 `/persona status`。
+4. 若返回 `projection_pending`，说明尚未同步。先执行 `/persona doctor`，按提示重试同一批准稿或执行 `/persona recover`。不得重复提交新版本。
 
 #### 独立模式的 Step 8
 
-采访结束后读取[起草规范](references/protocols/drafting-spec.md)，再按需读[模板与示例](references/runtime-context/template-pack.md)、[SOUL 骨架](references/runtime-context/SOUL.template.md)、[档案字段](references/runtime-context/persona-profile-consumption-guide.md)、`assets/mbti/mbti-index.json` 以及 `references/mbti/` 中本次人类与人物的类型资料。按本轮授权写入，保留 IDENTITY 的外部字段。
+采访结束后读取[起草规范](references/protocols/drafting-spec.md)，再按需读[模板与示例](references/runtime-context/template-pack.md)、[SOUL 骨架](references/runtime-context/SOUL.template.md)、[档案字段](references/runtime-context/persona-profile-consumption-guide.md)、`assets/mbti/mbti-index.json` 以及 `references/mbti/` 中本次人物的类型资料。按本轮授权写入：重写 `SOUL.md` 与 `persona/PERSONA_PROFILE.md`，定点更新 `IDENTITY.md`、`USER.md` 与 `MEMORY.md` 的受管区域。
 
 只使用已锁定的城市、地区、国家和时区。不要自行填写城市 ID、坐标或用户住址。预检提示城市不明或有冲突时，核实名称和省州，必要时用 `/persona init --city CC/area/city` 重新开始。旅行和为拍照临时设定的背景不改变常住地。
 
-**两种模式都要核对结果。** 仅在成功后说明已更新的文件和覆盖范围，转达外观核对提醒。主头像由用户自行设置。不检查、生成或改动头像，不要求其他技能生成图片。
+**两种模式都要核对结果。** 仅在 `ok: true` 后给出简洁完成确认、如有外观一致提醒则转达，并用 1–2 句自然贴合新人物性格的话开场（不列 5 份文件路径、不报版本号、不说客服套话、忽略同会话旧人格语气）。主头像由用户自行设置，不检查、生成或改动头像。
 
 ### 初始化期间的非协商规则
 
-- 锁定单一 `interview_language`，之后整段采访不得混用语言，除非用户明确要求切换。
+- 锁定单一 `interview_language`，整份 `SOUL.md`（包括 `## Base Directives`）与全部草稿均须使用该语言，不得把英文模板直接塞进中文 `SOUL.md`。
 - 新建或重建都从空白重新起稿。即使姓名、年龄或类型相同，也要重新组织日常细节和表达，避免沿用旧段落、句式骨架或条目顺序。
 - 受管模式始终使用本轮 `drafting.sample`。重写、恢复或审批重试不重新抽样。独立模式根据本轮答案创作生活、外观和场景细节。
 - 只使用本次回答的用户 MBTI 进行推荐，不能读取旧人格的类型作为输入。
-- 受管模式由插件负责比对旧稿，禁止自行打开旧文件。独立模式也须先写完新稿，之后方可按起草规范比对旧文。
-- 不得默认把“热烈、主动、无条件接纳”当作通用高情绪价值模板；情绪价值必须匹配当前用户的接收方式。
+- 受管模式由插件负责旧稿查重，禁止自行打开旧文件。独立模式也须先写完新稿，之后方可核对重复。
+- 不得默认把“热烈、主动、无条件接纳”当作通用高情绪价值模板；情绪价值必须匹配当前用户的 5 维接收方式。
 
 ### 质量优先级（起草与审核都必须遵守）
 
-生成五文件时，按以下顺序判断质量，不得倒置：
+生成五文件时，按以下顺序判断质量（删除优先），不得倒置：
 
-1. 先检验人物脱离用户后能否独立成立，再检查互动方式是否尊重用户偏好。
-2. 再看是否可执行，是否能直接影响运行时行为。
-3. 再看是否文件分工清晰，避免 SOUL / MEMORY / PROFILE 内容重叠。
+1. 先检验人物脱离用户后能否独立成立，再检查互动方式是否尊重用户 5 维偏好。
+2. 再看是否可执行，能否直接影响运行时行为（含 4–6 条第一人称 `Core Truths` 与 `MEMORY.md` 具体支持/避让动作）。
+3. 再看是否文件分工清晰，避免 `SOUL` / `MEMORY` / `PROFILE` 内容重叠，杜绝语言混杂。
 4. 再看是否具备稳定的一致性，而不是只靠漂亮措辞制造人格感。
 5. 最后才看文风是否流畅、是否有感染力。
 
@@ -103,12 +107,12 @@ metadata:
 
 ### 起草阶段提醒
 
-- 原生插件只使用返回的起草合同及内置参考。独立模式按具体文件路径读取上下文。
-- `SOUL.md` 只能基于 `references/runtime-context/SOUL.template.md` 实例化后整文件覆盖，不要读取旧 `SOUL.md` 做局部续写。
-- `IDENTITY.md` 只允许定点更新卡片区和基础资料区：`Name / Creature / Vibe / Emoji / Age / Gender / City / Home Country / Home Timezone / Language / MBTI`；不要整文件覆盖它的其他手工内容。
-- 若初始化后五文件未通过结构检查与 freshness audit，就不能结束本轮；必须回炉重写，而不是带着失败产物落盘。
-- 原生插件自行执行旧稿比对。独立 Skill 按[成稿核对规则](references/protocols/drafting-spec.md#6-如何处理旧稿)保留允许沿用的内容。
-- 起草时禁止使用可迁移到任意用户的泛支持句，如“我会永远陪伴你”“我会一直理解你”；所有支持表述都必须绑定具体互动信号或关系任务。
+- 原生插件只使用返回的起草合同及 `read_reference` 内置参考。独立模式按具体文件路径读取上下文。
+- `SOUL.md` 基于 `references/runtime-context/SOUL.template.md` 实例化并整文件重写，不使用整段 `_..._` 斜体，不读取旧 `SOUL.md` 做局部续写。
+- `IDENTITY.md` 只定点更新 11 个受管字段（`Name / Creature / Vibe / Emoji / Age / Gender / City / Home Country / Home Timezone / Language / MBTI`），保留 `Avatar` / `Appearance` 等手工内容。
+- `USER.md` 保留已有 `Notes`，`MEMORY.md` 保留 `BEGIN/END` 标记外的 OpenClaw 长期记忆。
+- 若初始化后五文件未通过双层质量门禁（确定性本地校验 + 可选 utility-model 审校）与 freshness audit，就不能结束本轮，必须回炉重写。
+- 起草时禁止使用可迁移到任意用户的泛支持句（如“我会永远陪伴你”“我会一直理解你”）、关系标签（companion/friend/mentor/assistant）或泛化授权声明。
 
 ### 回退行为
 
@@ -118,6 +122,6 @@ metadata:
 
 ## 3. 原生插件完成建档后
 
-- **普通对话**　受管记录与文件同步后，插件在本人私聊自动使用有效的接收偏好。当前请求和边界优先。无需再次授权或额外调用本 Skill。不得把偏好当成主动联系许可。独立 Skill 没有逐轮钩子。
+- **普通对话**　受管记录与文件同步后，插件在本人私聊（含 OpenClaw Dashboard 私聊会话 `agent:<id>:dashboard:<uuid>`）自动应用有效的 5 维接收偏好。当前请求和边界优先，无需再次授权或额外调用本 Skill，不得把偏好当成主动联系许可。独立 Skill 没有逐轮钩子。
 - **人物与时间线**　`PersonaContractV1` 由 `openKeyedStoreV2` 管理。两种建档工具成功后返回 `persona_lifecycle_v2` 事件，可由 Her 写入首个场景。`timeline_transition` 的长期变化经 `after_tool_call` 校验，只处理[六个允许域](docs/persona-skill-design.md#长期变化如何生效)。
 - **维护命令**　旧 PROFILE 先用 `/persona adopt --dry-run` 预览。详见[命令速查](docs/release-and-install.md#命令速查)和[增量更新](references/protocols/persona-update.md)。

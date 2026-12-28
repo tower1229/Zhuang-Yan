@@ -133,13 +133,13 @@ test("J01/J06 all 243 drafted USER blocks deliver exactly their five actions in 
   const owner = { ...ctx, sessionKey: "agent:main:main", trigger: "user",
     memoryAudience: { kind: "owner-private", agentId: "main" }, assertMemoryAudienceCurrent() {} };
   for (const support of combinations) {
-    const { user, memory_guidance } = draftingBrief({ ...interview, support_reception_mode: support }, root);
+    const { user, interaction_guidance } = draftingBrief({ ...interview, support_reception_mode: support }, root);
     fs.writeFileSync(file("USER.md"), user);
     const { prependContext, prependSystemContext } = await app.hooks.get("before_prompt_build")(
       { currentUserMessage: "我有点低落" }, { ...owner, runId: crypto.randomUUID() });
     assert.doesNotMatch(prependSystemContext, /PERSONA_INTERACTION_V1/);
     const actions = prependContext.split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2));
-    assert.deepEqual(actions, memory_guidance);
+    assert.deepEqual(actions, interaction_guidance);
     assert.equal(actions.length, 5);
   }
 });
@@ -165,10 +165,10 @@ for (const mode of ["init", "rebuild"]) {
       // Hold the sampled character fixed to isolate the effects of the five answers.
       sample ??= state.sample;
       const interview = { ...state, sample };
-      const { memory_guidance, user, ...character } = draftingBrief(interview, root);
+      const { interaction_guidance, support_reception_mode, user, ...character } = draftingBrief(interview, root);
       baseline ??= character;
       assert.deepEqual(character, baseline);
-      assert.deepEqual(memory_guidance, buildInteractionGuidance(support));
+      assert.deepEqual(interaction_guidance, buildInteractionGuidance(support));
       // The public example alone decodes the canonical block in the generated brief.
       assert.deepEqual(fromBlock(user.slice(user.indexOf("- Support reception mode:"))), { version: 1, ...support });
       files ??= withSample(isRebuild ? buildRebuildDraftFiles(previous) : previous, interview);

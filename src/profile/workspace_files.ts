@@ -17,7 +17,9 @@ import {
   patchIdentityManagedFields,
   patchIdentityRelocation,
 } from "./identity_card";
+import { extractMemoryManagedBlock, patchMemoryManagedBlock } from "./memory_file";
 import { renderPersonaProfileMarkdown } from "./profile_markdown";
+import { extractUserManagedDigestInput, patchUserManagedFields } from "./user_file";
 
 export { WORKSPACE_TARGET_PATHS };
 
@@ -118,9 +120,21 @@ export function draftDigest(files: PersonaWorkspaceDraftFiles): string {
 }
 
 function targetDigest(target: WorkspaceTarget, text: string | undefined): string {
-  // Changes to third-party identity fields must never block a retry or enter retained storage.
-  const managed = target === "IDENTITY.md" ? JSON.stringify(extractIdentityFields(text ?? "")) : text;
-  return managed === undefined ? "missing" : crypto.createHash("sha256").update(managed).digest("hex");
+  // Changes to third-party identity fields or unmanaged USER/MEMORY sections
+  // must never block a retry or enter retained storage.
+  if (target === "IDENTITY.md") {
+    return crypto.createHash("sha256").update(JSON.stringify(extractIdentityFields(text ?? ""))).digest("hex");
+  }
+  if (text === undefined) return "missing";
+  let managed: string;
+  if (target === "USER.md") {
+    managed = extractUserManagedDigestInput(text);
+  } else if (target === "MEMORY.md") {
+    managed = extractMemoryManagedBlock(text) ?? "";
+  } else {
+    managed = text;
+  }
+  return crypto.createHash("sha256").update(managed).digest("hex");
 }
 
 export function planInitialization(
@@ -168,9 +182,12 @@ export function writeInitializationTarget(
     text = renderPersonaProfileMarkdown(record.contract, record);
   } else if (target === "IDENTITY.md") {
     text = patchIdentityManagedFields(existing ?? "", extractIdentityFields(plan.identity_text));
+  } else if (target === "USER.md") {
+    text = patchUserManagedFields(existing ?? "", plan.user_text);
+  } else if (target === "MEMORY.md") {
+    text = patchMemoryManagedBlock(existing ?? "", snapshot.memory_text);
   } else {
-    const seeds = { "SOUL.md": snapshot.soul_text, "MEMORY.md": snapshot.memory_text, "USER.md": plan.user_text };
-    text = seeds[target].replace(/\r\n/g, "\n").replace(/\n*$/, "\n");
+    text = snapshot.soul_text.replace(/\r\n/g, "\n").replace(/\n*$/, "\n");
   }
   if (text === existing) return; // The previous rename may have succeeded before its checkpoint.
   if (targetDigest(target, existing) !== plan.previous_digests[target]) {
@@ -196,16 +213,16 @@ export interface WorkspaceFileInspection {
   path: string;
   exists: boolean;
   bytes: number;
-  policy: "managed_export" | "managed_fields_only" | "unlocked_seed";
+  policy: "managed_export" | "managed_fields_only" | "managed_block_only" | "unlocked_seed";
 }
 
 export function inspectWorkspaceFiles(workspaceDir: string): WorkspaceFileInspection[] {
   const policyByPath: Record<WorkspaceTarget, WorkspaceFileInspection["policy"]> = {
     "persona/PERSONA_PROFILE.md": "managed_export",
     "IDENTITY.md": "managed_fields_only",
+    "USER.md": "managed_fields_only",
+    "MEMORY.md": "managed_block_only",
     "SOUL.md": "unlocked_seed",
-    "MEMORY.md": "unlocked_seed",
-    "USER.md": "unlocked_seed",
   };
 
   return WORKSPACE_TARGET_PATHS.map((rel) => {

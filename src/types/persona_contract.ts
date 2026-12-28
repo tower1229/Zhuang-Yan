@@ -308,9 +308,12 @@ export interface SampleHistoryEntry extends Partial<HomeLocation> {
   anchors?: PersonaAnchors;
 }
 
+export type PersonaAgeBand = "campus" | "early_career" | "mid_career" | "senior";
+
 export interface PersonaSample extends HomeLocation, PersonaAnchors {
   baseline: number;
   shared_skill: string;
+  age_band?: PersonaAgeBand;
 }
 
 export interface InterviewSessionState {
@@ -329,9 +332,9 @@ export interface InterviewSessionState {
   step: InterviewStep;
   overwrite_confirmed: boolean;
   preview_confirmed?: boolean;
+  return_to_preview?: boolean;
   saved_preferences?: Partial<SupportReceptionMode>;
-  name_batch?: number;
-  age_group?: number;
+  rejected_names?: string[];
   existing_targets: string[];
   interview_language: "zh" | "en";
   human_mbti?: string;
@@ -348,6 +351,9 @@ export interface InterviewSessionState {
     pronouns_asked?: boolean;
     timezone?: string;
     notes?: string;
+    notes_asked?: boolean;
+    existing_notes?: string;
+    existing_seeded?: boolean;
   };
   started_at: string;
   updated_at: string;

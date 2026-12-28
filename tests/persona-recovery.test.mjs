@@ -310,13 +310,13 @@ test("interview blocks out-of-order actions, mismatched workspace and mode, unco
   assert.equal((await app.submit(undefined, true)).code, "interview_not_ready");
   assert.equal((await advance({ action: "confirm_overwrite", confirmed: "false" })).ok, false);
   assert.equal((await advance({ action: "set_gender", gender: "Female" })).ok, false);
-  await advance({ action: "choose", question: "overwrite", choice: "A" });
+  await advance({ action: "confirm_overwrite", confirmed: true });
   for (const input of [
     { action: "set_human_mbti", human_mbti: "ABCD" },
     { action: "set_gender", gender: "Female" },
     { action: "set_age", persona_age: 24 },
     { action: "set_user_facts", user_facts: { pronouns_asked: true } },
-    { action: "set_support_mode_field", support_field: "pacing", support_value: "medium" },
+    { action: "set_support_mode", support_field: "pacing", support_value: "medium" },
   ]) {
     assert.equal((await advance(input)).ok, false);
   }
@@ -460,4 +460,73 @@ test("a snapshot cannot be mistaken for a persona record and overwritten by init
   assert.equal((await app.submit()).code, "interview_not_ready");
   assert.deepEqual(await stores.lifecycleStore.lookup(key), snapshot);
   assert.deepEqual(fs.readdirSync(workspaceDir), []);
+});
+
+test("R16 preflight and rebuild reject USER.md exceeding 256 KiB post-merge before mutating storage or disk", async (t) => {
+  const { boot, workspaceDir, file, stores } = fixture(t);
+  const app = boot();
+  const largeNotes = `- Name: Lin\n- What to call them: Lin\n- Pronouns: he/him\n- Timezone: Asia/Shanghai\n- Notes:\n  - ${"x".repeat(255 * 1024)}\n`;
+  fs.writeFileSync(file("USER.md"), largeNotes, "utf8");
+
+  const state = await completeInterview(app.tools, {
+    mode: "rebuild",
+    userFacts: { notes: "y".repeat(2000), notes_asked: true },
+  });
+  const files = withSample(buildValidDraftFiles(), state);
+  assert.ok(Buffer.byteLength(files["USER.md"], "utf8") < 10 * 1024);
+
+  const preflight = await app.execute("persona_interview_advance", {
+    action: "preflight",
+    draft: commitInput(files),
+  });
+  assert.equal(preflight.ok, false);
+  assert.equal(preflight.code, "quality_gate_failed");
+  assert.match(preflight.errors.join(" "), /256 KiB/);
+
+  const committed = await app.execute("persona_rebuild_managed_profile", commitInput(files));
+  assert.equal(committed.ok, false);
+  assert.equal(committed.code, "quality_gate_failed");
+  assert.match(committed.errors.join(" "), /256 KiB/);
+  assert.equal(await app.lifecycleService.getRecord(workspaceDir), undefined);
+  assert.equal(fs.readFileSync(file("USER.md"), "utf8"), largeNotes);
+  assert.equal(fs.existsSync(file("SOUL.md")), false);
+  assert.deepEqual(await stores.lifecycleStore.entries(), []);
+});
+
+test("R17b USER.md crash-after-write with inline note merged into multiline Notes recovers idempotently", async (t) => {
+  const { boot, file, stores } = fixture(t);
+  const app = boot();
+  fs.writeFileSync(
+    file("USER.md"),
+    "- Name: Lin\n- What to call them: Lin\n- Pronouns: he/him\n- Timezone: Asia/Shanghai\n- Notes:\n  - 已有习惯\n",
+    "utf8",
+  );
+  await completeInterview(app.tools, {
+    mode: "rebuild",
+    userFacts: { notes: "单行新备注", notes_asked: true },
+  });
+
+  const apply = stores.lifecycleStore.compareAndApply;
+  let failedOnce = false;
+  const fault = t.mock.method(stores.lifecycleStore, "compareAndApply", async (key, comparison, intent) => {
+    const remaining = intent.value?.pending_initialization?.remaining;
+    if (!failedOnce && Array.isArray(remaining) && !remaining.includes("USER.md") && remaining.includes("IDENTITY.md")) {
+      failedOnce = true;
+      throw new Error("checkpoint failed right after USER.md write");
+    }
+    return apply(key, comparison, intent);
+  });
+
+  const first = await app.submit(buildValidDraftFiles(), true);
+  assert.equal(first.ok, false);
+  assert.equal(first.code, "projection_pending");
+  assert.equal(failedOnce, true);
+  fault.mock.restore();
+
+  const recovered = await boot().cmd("recover");
+  assert.equal(recovered.ok, true, JSON.stringify(recovered));
+  assert.deepEqual(recovered.written_files, ["USER.md", "IDENTITY.md"]);
+  const finalUser = fs.readFileSync(file("USER.md"), "utf8");
+  assert.equal((finalUser.match(/已有习惯/g) ?? []).length, 1, finalUser);
+  assert.equal((finalUser.match(/单行新备注/g) ?? []).length, 1, finalUser);
 });

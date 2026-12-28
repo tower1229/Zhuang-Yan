@@ -1,22 +1,23 @@
 # Changelog
 
-## Unreleased · choice-only onboarding
+## [2.1.0] - Unreleased
 
-- The chat model supplies a compact `portrait` after confirmation. The plugin renders and validates five managed files, then requests host approval. Existing avatars stay in place.
-
-- Choose the recommended or a different MBTI partner. Confirm the preview after zero to two situational preferences. Keep or clear existing defaults when rebuilding.
-- The interview tool accepts the current question and literal choice. The v1 USER block remains readable, including existing five-field profiles. The profile, location and host approval checks remain in force.
+- **Semantic direct-input interview (replacing choice-only menus)**: Removed `choices.json` and >5-option menus. Step 1 takes a direct 4-letter MBTI code; Step 2 offers 2-option gender (`Male` / `Female`); Step 3/4 combines deterministic partner MBTI recommendation with 3 dynamically generated, strictly gender-accurate English names (excluding previous/rejected names, supporting refresh, custom English/Chinese names, and direct MBTI override); Step 5 takes a direct integer age (`16–99`); Step 6 elicits all 5 `support_reception_mode` dimensions with <= 3 options per turn and 1-click reuse on rebuild; Step 7 shows preserved `USER.md` fields/Notes, explicitly asks about `pronouns`, and adds 1 optional open Notes question; Step 8 renders a natural partner-perspective preview with step-jump edits and commits `{ profile, projections }` via `preflight` + host approval.
+- **Full 5-stage persona crafting methodology**: Restored and modernized `name_resonance_profile` (English/Chinese cultural connotations), age -> `life_stage` cascading (`<= 22` campus/student default), 6 `Origin Arc` archetypes (`顺生型` / `自由试错型` / `早熟承担型` / `安静成形型` / `失落转译型` / `被偏爱型`) with `Origin Arc Card -> 3–5 sentence Origin Paragraph` compression (no forced tragedy/cost template), and `execution_trigger_protocol` -> `MEMORY.md` (3–4 concrete support actions + 2 avoided patterns).
+- **Targeted patching for `IDENTITY.md`, `USER.md`, and `MEMORY.md`**: Initialization and rebuild rewrite `SOUL.md` and `persona/PERSONA_PROFILE.md`, while targetedly patching `IDENTITY.md` (preserving `Avatar`/`Appearance`), `USER.md` (preserving existing `Notes`), and `MEMORY.md` (updating only `<!-- PERSONA-SKILL:MEMORY:BEGIN/END -->` to preserve external OpenClaw long-term memory).
+- **Pure-language `SOUL.md` & upgraded dual-layer quality gate**: Enforced active `interview_language` across the entire `SOUL.md` including `## Base Directives` (blocking English template boilerplate in Chinese `SOUL.md`), removed `_..._` full-paragraph italics around the Origin Paragraph, and strengthened local checks (`life_stage` substance, >= 3 time-of-day rhythm biases, >= 6-char `Constraint Rules`, `MEMORY.md` support/avoided item counts) alongside optional utility-model review.
+- **OpenClaw Dashboard private-chat support**: Extended private-turn scope checks to recognize `agent:<id>:dashboard:<uuid>` sessions for automatic interaction-preference injection.
 
 All notable repository-level changes to this project are documented in this file.
 
-## [Unreleased]
-
-- Verify city, country, subdivision and timezone at sampling, draft review, legacy adoption and relocation. Existing v1 patch digests remain unchanged.
-- Export stable city IDs for Her and Stella-Selfie. Keep a previous home's environment associated with its original city until an environment update.
+## [2.0.0] - 2026-12-26
 
 **2.0.0 发布候选** · 适用 OpenClaw `>=2026.12.21`。从独立 Skill 升级的用户先阅读[安装、接管和恢复](docs/release-and-install.md)。已受管的用户直接更新插件，保留原 Agent 和工作区。无需重做问卷。
 
 ### 本次更新
+
+- Verify city, country, subdivision and timezone at sampling, draft review, legacy adoption and relocation. Existing v1 patch digests remain unchanged.
+- Export stable city IDs for Her and Stella-Selfie. Keep a previous home's environment associated with its original city until an environment update.
 
 - 发布包附带变更记录。限定测试宿主的解析器、路径匹配和 npm 版本，增加加载验证。插件继续使用宿主 SDK，无新增运行时依赖。
 - 重排[文档入口](docs/README.md)、安装、访谈与行为测评。补齐[中文接入指南](docs/protocols/interaction-preferences/v1/guide.zh-CN.md)、独立示例、文件摘要和离线互通检查。

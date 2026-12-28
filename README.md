@@ -4,7 +4,7 @@
 
 <img src="assets/icon.png" alt="Zhuang-Yan" width="80" height="80" align="right">
 
-A guided interview gives your companion a history, a temperament and everyday habits. Up to two optional menu choices describe **how you prefer to receive support**. An outgoing character can still give you space when you need it.
+A guided semantic interview gives your companion a grounded origin, an age-appropriate life stage, a distinct voice, and everyday habits. A complete 5-dimension preference check describes **how you prefer to receive support** (and can be reused in one click on rebuild). An outgoing character can still give you space when you need it.
 
 ## First session
 
@@ -17,14 +17,15 @@ openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
 openclaw plugins list
 ```
 
-For a restricted profile such as `coding`, append `persona_lifecycle_status`, `persona_lifecycle_doctor`, `persona_interview_advance`, `persona_commit_initialization` and `persona_rebuild_managed_profile` to the target agent's `tools.alsoAllow`. Keep existing restrictions. Restart the gateway and use a client that can handle plugin approvals. Confirming a preview starts the draft. The host asks separately before writing to disk.
+For a restricted profile such as `coding`, append `persona_lifecycle_status`, `persona_lifecycle_doctor`, `persona_interview_advance`, `persona_commit_initialization` and `persona_rebuild_managed_profile` to the target agent's `tools.alsoAllow`. Keep existing restrictions. Restart the gateway and use a client that can handle plugin approvals. Confirming a preview locks sampling and starts the 5-stage draft. The host asks separately before writing to disk.
 
-1. Send `/persona init --en` or “initialize persona” in your private owner chat. Stay in the same session. Ordinary conversation never starts an interview.
-2. Check which files will change. Existing targets trigger a rebuild. Back up manual content and confirm the scope before continuing.
-3. Pick your MBTI, accept the recommendation or select another partner. Choose gender, name and age from the menus. Skip support preferences or pick one response and an optional follow-up. Check the preview before confirming.
-4. After preflight, approve the write in OpenClaw. Use `/persona status` to check progress and `/persona doctor` to check the files.
+1. Send `/persona init --en` or “initialize persona” in your private owner chat (including OpenClaw Dashboard private sessions). Stay in the same session. Ordinary conversation never starts an interview.
+2. Check which files will change. Existing targets trigger a rebuild: `SOUL.md` and `persona/PERSONA_PROFILE.md` are rewritten, while `IDENTITY.md`, `USER.md`, and `MEMORY.md` are targetedly patched to preserve external content. Confirm before continuing.
+3. Enter your 4-letter MBTI directly, pick gender (Male / Female), review the deterministic partner recommendation with 3 dynamic gender-accurate name suggestions (or refresh, enter a custom English/Chinese name, or override the MBTI), and enter an integer age (`16–99`).
+4. Complete the 5-dimension support reception preferences (<= 3 concise options per turn, or reuse your saved 5 preferences on rebuild), verify your preserved `USER.md` fields/Notes, and confirm the natural partner-perspective preview.
+5. After dual-layer quality gate preflight, approve the write in OpenClaw. Use `/persona status` to check progress and `/persona doctor` to check the files.
 
-**Preferences apply automatically after managed initialization.** Existing managed profiles with a valid block work on upgrade. No repeat interview, device pairing or extra access to the final model request is required. The standalone `clawhub install persona-skill` provides file guidance only. See [installation options](docs/release-and-install.md).
+**Preferences apply automatically after managed initialization.** Existing managed profiles with a valid block work on upgrade in eligible private chats (including Dashboard private sessions). No repeat interview, device pairing or extra access to the final model request is required. The standalone `clawhub install persona-skill` provides file guidance only. See [installation options](docs/release-and-install.md).
 
 ## Change a response
 
@@ -43,11 +44,11 @@ Your current request takes priority. “Skip reassurance and analyze this” sho
 
 | File | Purpose | Initialization or rebuild |
 | --- | --- | --- |
-| `persona/PERSONA_PROFILE.md` | Stable facts other tools can read | Replaced |
-| `SOUL.md` | Voice, origin, judgments and boundaries | Replaced |
-| `MEMORY.md` | Relationship, effective support and patterns to avoid | Replaced |
-| `USER.md` | Personal details, preferred address and only the selected preferences | Replaced |
-| `IDENTITY.md` | Identity details such as name and city | Only managed fields change. Avatar and other external lines survive |
+| `persona/PERSONA_PROFILE.md` | Stable facts other tools can read | Rewritten |
+| `SOUL.md` | Pure-language voice, origin, judgments and boundaries | Rewritten |
+| `MEMORY.md` | Relationship state, effective support and patterns to avoid | Targeted patch inside `BEGIN/END` markers; external OpenClaw long-term memory survives |
+| `USER.md` | Preferred address, pronouns, timezone and 5-dim preferences | Targeted patch on managed fields & preferences; existing `Notes` survive |
+| `IDENTITY.md` | Identity details such as name, age, MBTI and city | Targeted patch on managed fields; `Avatar`, `Appearance` and other external lines survive |
 
 Users supply their primary avatar through the existing Stella-Selfie workflow. Zhuang-Yan never checks avatars or requests image generation. Routine evolution updates the managed record and exported profile. Relocation also updates identity location fields.
 

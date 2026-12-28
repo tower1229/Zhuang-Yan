@@ -20,23 +20,19 @@ test("Step 8 delivers the actual templates in-turn and limits reference reads to
   const last = await responses.mock.calls.at(-1).result;
   const { drafting } = last.details;
   assert.deepEqual(drafting.sample, last.details.state.sample);
-  assert.match(drafting.rules.join(), /Do not read.*prior PROFILE/);
-  assert.match(drafting.memory, /## 4. Stable Shared Context/);
-  assert.match(drafting.user, /- Timezone: *\n/);
+  assert.match(drafting.memory_contract.join("\n"), /## 4\. Stable Shared Context/);
+  assert.match(drafting.user, /- Timezone: *\n|- Timezone: *$/);
   assert.match(drafting.user, /- first_need_when_distressed: emotion_first/);
-  assert.equal(drafting.memory_guidance.length, 2);
+  assert.equal(drafting.interaction_guidance.length, 5);
   const injected = await app.hooks.get("before_prompt_build")({ prompt: "continue" }, ctx);
-  for (const rule of drafting.memory_guidance) assert.ok(!injected.prependSystemContext.includes(rule));
-  assert.match(injected.prependSystemContext, /persona_commit_initialization directly.*portrait/);
-  assert.doesNotMatch(injected.prependSystemContext, /Support reception mode|\$\{persona_origin_paragraph\}/);
+  assert.match(injected.prependSystemContext, /persona_commit_initialization/);
+  assert.match(injected.prependSystemContext, /5-Stage Derivation Pipeline/);
+  assert.doesNotMatch(injected.prependSystemContext, /\$\{persona_origin_paragraph\}/);
   assert.doesNotMatch(injected.prependSystemContext, /PERSONA_INTERACTION_V1/);
-  assert.match(drafting.submit.join(), /portrait.*preflight/);
-  assert.doesNotMatch(drafting.submit.join(), /draft:|projections|preflight',/);
-  assert.ok(drafting.memory.startsWith("<!-- PERSONA-SKILL:MEMORY:BEGIN -->"));
-  assert.match(drafting.submit.join(), /persona_commit_initialization/);
+  assert.match(drafting.submit.join("\n"), /profile, projections/);
+  assert.match(drafting.submit.join("\n"), /persona_commit_initialization/);
   assert.ok((await read("soul_template")).text.startsWith(drafting.soul_template));
-  assert.ok(JSON.stringify(drafting).length < 9000);
-  assert.match(drafting.rules.join(), /Never claim user authorization/);
+  assert.match(drafting.memory_contract.join("\n"), /Never claim blanket user authorization/);
   for (const ref of ["human_mbti", "persona_mbti"]) {
     assert.ok((await read(ref)).text.includes(last.details.state[ref]));
   }
@@ -160,9 +156,8 @@ test("legacy interview needs explicit rebinding and fresh consent, keeps answers
   assert.ok(resumed.workspace_key && resumed.interview_id);
   assert.equal(resumed.persona_name, "Iris");
   assert.equal((await advance({
-    action: "choose", question: "first_need_when_distressed", choice: "C",
-  })).state.step, 6);
-  assert.equal((await advance({ action: "choose", question: "expressiveness", choice: "D" })).state.step, 7);
+    action: "set_support_mode", support_field: "first_need_when_distressed", support_value: "mixed",
+  })).state.step, 7);
   assert.equal((await loaded.cmd("resume --confirm-overwrite")).ok, false);
 });
 

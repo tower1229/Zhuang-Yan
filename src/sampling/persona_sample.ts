@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { sampleCity, staleCity } from "../contracts/home";
 import type {
-  InterviewSessionState, PersonaAnchors, PersonaSample, SampleHistoryEntry, StoredPersonaRecordV2,
+  InterviewSessionState, PersonaAgeBand, PersonaAnchors, PersonaSample, SampleHistoryEntry, StoredPersonaRecordV2,
 } from "../types/persona_contract";
 import { drawDisposition } from "./disposition";
 import { drawCity } from "./cities";
@@ -61,6 +61,14 @@ const aesthetics: Option[] = [
 
 const WINDOW = 3;
 
+export function resolveAgeBand(age?: number): PersonaAgeBand {
+  if (age === undefined || !Number.isFinite(age)) return "early_career";
+  if (age <= 22) return "campus";
+  if (age <= 30) return "early_career";
+  if (age <= 45) return "mid_career";
+  return "senior";
+}
+
 function history(record?: StoredPersonaRecordV2): SampleHistoryEntry[] {
   if (record?.recent_samples?.length) return record.recent_samples.slice(0, WINDOW);
   const city = record?.contract.identity.home_city;
@@ -85,12 +93,14 @@ export function drawSample(state: InterviewSessionState, record?: StoredPersonaR
     });
     return weighted[randomInt(weighted.length)];
   }
-  const job = choose("occupation", (state.persona_age ?? 0) < 18 ? school : work);
+  const ageBand = resolveAgeBand(state.persona_age);
+  const job = choose("occupation", ageBand === "campus" ? school : work);
   const related = choose("hobbies", hobbies.filter((item) => item[3] === job[3]));
   const independent = choose("hobbies", hobbies.filter((item) => item[3] !== job[3]));
   return {
     baseline: record?.revision ?? 0,
     ...(state.requested_city ?? drawCity(cities, language, undefined, state.user_facts?.timezone, state.city_pool)),
+    age_band: ageBand,
     occupation: job[index],
     shared_skill: job[3],
     environment: choose("environment", environments)[index],
@@ -109,7 +119,7 @@ export function checkSampleBaseline(sample: PersonaSample | undefined, record?: 
 }
 
 export function nextHistory(sample: PersonaSample, current?: StoredPersonaRecordV2): SampleHistoryEntry[] {
-  const { baseline, shared_skill, occupation, environment, hobbies, origin, tension, aesthetic, disposition, ...home } = sample;
+  const { baseline, shared_skill, age_band, occupation, environment, hobbies, origin, tension, aesthetic, disposition, ...home } = sample;
   const anchors = { occupation, environment, hobbies, origin, tension, aesthetic, ...(disposition && { disposition }) };
   return [{ ...home, anchors }, ...history(current)].slice(0, WINDOW);
 }

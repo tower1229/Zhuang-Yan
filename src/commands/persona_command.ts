@@ -109,10 +109,12 @@ function createPersonaCommandHandler(deps: {
         return { text: language === "en" ? "Unknown or ambiguous city. Use --city CC/Area/City." : "城市不存在或有重名，请用 --city 国家代码/地区/城市名。" };
       }
       const result = await deps.interviewManager.advance(sessionKey, {
-        requestedCity, cityPool,
+        requestedCity,
+        cityPool,
         action: "start",
         restart: true,
         workspaceKey,
+        workspaceDir,
         mode,
         language,
         existingTargets,

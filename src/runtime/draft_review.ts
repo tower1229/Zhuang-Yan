@@ -61,8 +61,11 @@ export async function reviewDraft(
       memory_text: read("MEMORY.md"),
     };
   }
+  const existingUserText = interview.existing_targets.includes("USER.md")
+    ? readTextFileIfExists(resolveWorkspaceFilePath(workspaceDir, "USER.md"))
+    : undefined;
   const gate = await runPersonaQualityGate({
-    files, previousSnapshot, interview, isRebuild, agentId,
+    files, previousSnapshot, interview, existingUserText, isRebuild, agentId,
     llmRuntime: request.llmRuntime,
     enableLlmQualityReview: request.enableLlmQualityReview,
     llmReviewTimeoutMs: request.llmReviewTimeoutMs,

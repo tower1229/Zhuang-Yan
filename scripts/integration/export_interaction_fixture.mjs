@@ -27,6 +27,7 @@ const menuDraft = (preferences) => {
     ...Object.entries(preferences).map(([key, value]) => "  - " + key + ": " + value)].join("\n") + "\n";
   return next;
 };
+// Retained for downstream Her offline interaction-preference acceptance compatibility; do not alter exported schema.
 const menus = [
   { answers: ["D"], draft: menuDraft({}) },
   { answers: ["B", "D"], draft: menuDraft({ first_need_when_distressed: "clarity_first" }) },

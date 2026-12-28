@@ -24,8 +24,7 @@ import {
 } from "../storage/keyed_store_adapter";
 import type { LifecycleStore, LifecycleValue } from "../storage/lifecycle_records";
 import { PersonaStateStore } from "../storage/persona_state_store";
-import { interviewMenu } from "../interview/choices";
-import { createPersonaTools, readDraftFiles, sampleForInterview } from "../tools/persona_tools";
+import { createPersonaTools, readDraftFiles } from "../tools/persona_tools";
 import type { InterviewSessionState } from "../types/persona_contract";
 import {
   handleTimelineAfterToolCall,
@@ -151,48 +150,8 @@ export function registerPersonaV2Plugin(
   // 3. Register Zero-LLM /persona command
   registerPersonaCommand({ api, lifecycleService, interviewManager });
 
-  // Menus are handled before model dispatch. Only a confirmed preview needs drafting.
-  api.on("before_dispatch", async (event, ctx) => {
-    const sessionKey = ctx.sessionKey || event.sessionKey;
-    if (!sessionKey || event.isGroup || (event.channel ?? ctx.channelId) !== "webchat" ||
-        !interviewManager.getCachedProjection(sessionKey) || event.content.trim().startsWith("/")) return;
-    const agentId = resolveAgentId({ sessionKey });
-    const workspaceDir = resolveWorkspaceDir(api, { agentId });
-    const workspaceKey = lifecycleService.scopeKey(workspaceDir, agentId);
-    const state = await interviewManager.getState(sessionKey);
-    if (!state?.active || state.workspace_key !== workspaceKey) return;
-    const menu = interviewMenu(state);
-    if (!menu) return;
-    try {
-      const result = await interviewManager.advance(sessionKey, {
-        action: "choose", question: menu.question, choice: event.content,
-        workspaceKey, workspaceDir, sampleForDraft: sampleForInterview(lifecycleService, workspaceDir, agentId),
-      });
-      if (result.ok && result.state?.preview_confirmed) return;
-      return { handled: true, text: result.message };
-    } catch (error) {
-      api.logger.warn("Persona choice failed: " + String(error));
-      return { handled: true, text: "选项未保存，请检查 /persona doctor。Choice not saved." };
-    }
-  });
-
-  // For channels that dispatch straight to the agent, bind a choice to its actual turn.
-  const pendingAnswers = new Map<string, { session: string; question: string; answer: string }>();
-  api.on("agent_end", (event, ctx) => {
-    const run = event.runId || ctx.runId;
-    if (run) pendingAnswers.delete(run);
-  });
-
   // 4. Critical human approval gate on destructive/authoritative persona initialization & rebuild tools
   api.on("before_tool_call", async (event, ctx) => {
-    if (event.toolName === "persona_interview_advance" && event.params.action === "choose" && ctx.runId) {
-      const turn = pendingAnswers.get(ctx.runId);
-      if (!turn || turn.session !== ctx.sessionKey || turn.question !== event.params.question ||
-          String(event.params.choice).trim().toUpperCase() !== turn.answer.toUpperCase()) {
-        return { block: true, blockReason: "Wait for the user's exact current menu choice." };
-      }
-      pendingAnswers.delete(ctx.runId);
-    }
     if (!CRITICAL_WRITE_TOOL_NAMES.has(event.toolName)) return undefined;
     const rebuilding = event.toolName === "persona_rebuild_managed_profile";
     const agentId = resolveAgentId(ctx);
@@ -206,7 +165,7 @@ export function registerPersonaV2Plugin(
       );
       if (!interview) return block("interview_not_ready. Complete the matching Step 8 interview.");
       const result = await lifecycleService.preflightDraft({
-        workspaceDir, agentId, sessionKey, interview, isRebuild: rebuilding, files: readDraftFiles(event.params, interview),
+        workspaceDir, agentId, sessionKey, interview, isRebuild: rebuilding, files: readDraftFiles(event.params),
       });
       if (!result.ok) return block(JSON.stringify(result));
       approvalId = await interviewManager.beginApproval(sessionKey, interview.interview_id, APPROVAL_TIMEOUT_MS);
@@ -219,8 +178,8 @@ export function registerPersonaV2Plugin(
       requireApproval: {
         title: rebuilding ? "重建人物小传与受管档案" : "初始化人物小传与受管档案",
         description: rebuilding
-          ? "将重建受管 PersonaContractV1（openKeyedStoreV2），重写 persona/PERSONA_PROFILE.md、SOUL.md、MEMORY.md、USER.md，并仅定点更新 IDENTITY.md 受管字段（保留 Avatar 等第三方字段）。"
-          : "将创建受管 PersonaContractV1（openKeyedStoreV2），写入 persona/PERSONA_PROFILE.md、SOUL.md、MEMORY.md、USER.md，并仅定点更新 IDENTITY.md 受管字段。",
+          ? "将重建受管 PersonaContractV1（openKeyedStoreV2），重写 persona/PERSONA_PROFILE.md、SOUL.md，并仅定点更新 IDENTITY.md 受管字段（保留 Avatar）、USER.md 受管字段（保留 Notes）与 MEMORY.md 受管块（保留外部长期记忆）。"
+          : "将创建受管 PersonaContractV1（openKeyedStoreV2），写入 persona/PERSONA_PROFILE.md、SOUL.md，并仅定点更新 IDENTITY.md 受管字段、USER.md 受管字段与 MEMORY.md 受管块。",
         severity: "critical",
         allowedDecisions: ["allow-once", "deny"],
         timeoutMs: APPROVAL_TIMEOUT_MS,
@@ -265,11 +224,6 @@ export function registerPersonaV2Plugin(
           return { prependSystemContext: LEGACY_INTERVIEW_MESSAGE };
         }
         if (interview?.active && interview.workspace_key === stateStore.scopeKey(workspaceDir, agentId)) {
-          const menu = interviewMenu(interview);
-          if (ctx.runId && menu && !ctx.hookInvocation?.cacheOnly) {
-            if (pendingAnswers.size >= 128) pendingAnswers.delete(pendingAnswers.keys().next().value!);
-            pendingAnswers.set(ctx.runId, { session: sessionKey, question: menu.question, answer: extractLastUserText(event) });
-          }
           return {
             prependSystemContext: interviewManager.buildActiveInterviewInjection(
               interview,
@@ -282,10 +236,21 @@ export function registerPersonaV2Plugin(
         const explicitIntent = detectExplicitInitIntent(userText);
         if (explicitIntent) {
           const { existingTargets: existing, mode } = resolveInterviewStart(workspaceDir, explicitIntent.mode);
+          const startArgs: Record<string, string> = {
+            action: "start",
+            mode,
+            language: explicitIntent.language,
+            ...(explicitIntent.cityPool ? { city_pool: explicitIntent.cityPool } : {}),
+            ...(explicitIntent.requestedCityRaw ? { requested_city: explicitIntent.requestedCityRaw } : {}),
+          };
+          const geoTag = [
+            explicitIntent.cityPool ? `city_pool=${explicitIntent.cityPool}` : "",
+            explicitIntent.requestedCityRaw ? `requested_city=${explicitIntent.requestedCityRaw}` : "",
+          ].filter(Boolean).join(" ");
           return {
             prependSystemContext: [
-              `[PERSONA_INIT_TRIGGER mode=${mode} language=${explicitIntent.language}]`,
-              `The user explicitly requested persona ${explicitIntent.mode}. Call persona_interview_advance({ action: "start", mode: "${mode}", language: "${explicitIntent.language}" }) first before asking interview questions.`,
+              `[PERSONA_INIT_TRIGGER mode=${mode} language=${explicitIntent.language}${geoTag ? ` ${geoTag}` : ""}]`,
+              `The user explicitly requested persona ${explicitIntent.mode}. Call persona_interview_advance(${JSON.stringify(startArgs)}) first before asking interview questions.`,
               existing.length > 0
                 ? `Existing workspace targets detected (${existing.join(", ")}); overwrite confirmation is required at Step 0.`
                 : "No existing workspace targets; interview starts at Step 1.",

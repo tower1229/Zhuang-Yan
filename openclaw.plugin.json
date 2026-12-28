@@ -42,7 +42,7 @@
         "type": "string",
         "default": "",
         "pattern": "^(?:[0-9a-f]{64})?$",
-        "description": "Optional dedicated owner device pin for the main private webchat when OpenClaw omits memoryAudience. Usually leave empty. Never pin a shared device."
+        "description": "Optional dedicated owner device pin for main private webchat or Dashboard private sessions when OpenClaw omits memoryAudience. Usually leave empty. Never pin a shared device."
       },
       "enableLlmQualityReview": {
         "type": "boolean",

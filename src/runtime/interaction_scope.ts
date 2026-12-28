@@ -42,7 +42,8 @@ export function privateTurn(ctx: PromptContext, agentId: string, devicePin: stri
   if (!ctx.sessionKey?.startsWith(prefix)) return false;
   const route = ctx.sessionKey.slice(prefix.length);
   if (/(?:^|:)(?:group|channel|thread|topic|cron|subagent)(?=:|$)/i.test(route)) return false;
-  if (route !== "main") {
+  const isDashboard = /^dashboard:[0-9a-f-]+$/i.test(route);
+  if (route !== "main" && !isDashboard) {
     // OpenClaw supports per-peer, per-channel-peer and per-account-channel-peer DMs.
     const direct = /^(?:([^:]+):(?:([^:]+):)?)?direct:([^:]+)$/.exec(route);
     if (!direct || direct[3] !== senderId || (direct[1] && ctx.channel && direct[1] !== ctx.channel) ||
@@ -54,6 +55,22 @@ export function privateTurn(ctx: PromptContext, agentId: string, devicePin: stri
         typeof ctx.assertMemoryAudienceCurrent !== "function") return false;
     ctx.assertMemoryAudienceCurrent();
     return true;
+  }
+  if (isDashboard) {
+    const allowedChannelId =
+      !ctx.channelId ||
+      ctx.channelId === "dashboard" ||
+      ctx.channelId === "webchat" ||
+      (Boolean(ctx.channel) && ctx.channelId === ctx.channel) ||
+      ctx.channelId === ctx.sessionKey;
+    return Boolean(
+      (devicePin ? ctx.requesterDeviceId === devicePin : Boolean(owner)) &&
+      allowedChannelId &&
+      (!ctx.chatId || ctx.chatId === ctx.sessionKey || ctx.chatId === senderId) &&
+      (!chat?.id || chat.id === ctx.sessionKey || chat.id === senderId) &&
+      (!ctx.chatId || !chat?.id || ctx.chatId === chat.id) &&
+      Boolean(senderId?.trim()),
+    );
   }
   // A known owner can also post in a group. Require a matching private route.
   if (ctx.channel !== "webchat") {
