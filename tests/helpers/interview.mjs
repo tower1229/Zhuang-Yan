@@ -76,8 +76,15 @@ export async function completeInterview(tools, {
 }
 
 export function commitInput(files) {
-  const { "persona/PERSONA_PROFILE.md": profile, ...projections } = files;
-  return { profile, projections };
+  return {
+    profile: files["persona/PERSONA_PROFILE.md"],
+    projections: {
+      soul: files["SOUL.md"],
+      memory: files["MEMORY.md"],
+      identity: files["IDENTITY.md"],
+      user: files["USER.md"],
+    },
+  };
 }
 
 export function withSample(files, state) {

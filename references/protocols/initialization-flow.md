@@ -55,7 +55,7 @@
 
 ## Step 6 采集完整 5 维交互偏好
 
-采集完整 5 维 `support_reception_mode`。重建模式下若检测到已有合法的完整 5 维偏好，先简明展示摘要并提供三选一：**A. 一键沿用已有 5 维偏好**（`reuse_saved: true`）/ **B. 修改某项** / **C. 重新逐项选择**。
+采集完整 5 维 `support_reception_mode`。重建模式下若检测到已有合法的完整 5 维偏好，先简明展示摘要并提供三选一：**A. 一键沿用已有 5 维偏好**（`reuse_saved: true`）/ **B. 修改某项** / **C. 重新逐项选择**；若只检测到部分已有维度（1–4 项），先展示已保留项并提供二选一：**A. 沿用已有项并仅补齐剩余缺失维度**（`reuse_saved: true`）/ **B. 重新逐项选择全部 5 项**。
 
 逐项采集时，每轮只问 1 个维度，每题严格给出 3 个简洁选项，按 `SUPPORT_MODE_ORDER` 顺序推进（通过 `set_support_mode` 提交 `support_field` + `support_value`；若用户明确要求跳过剩余项，传 `skip_remaining: true`）。只有实际确认的选项写入 `USER.md` 的 [Support reception mode 区块](../../docs/protocols/interaction-preferences/v1/openclaw.md)。
 
@@ -88,7 +88,7 @@
 - **返回修改某一步**（`jump_to_step: 2 | 3 | 5 | 6 | 7`）：直接跳回对应步骤调整，无需从头再来。
 
 未确认前不抽样、不起草、不写入。确认后按[起草规范](drafting-spec.md)完成 5 阶段推导：
-- **受管模式**：可选先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections } })` 预检五份草稿，再一次性调用 `persona_commit_initialization` 或 `persona_rebuild_managed_profile` 传入 `{ profile, projections: { "SOUL.md", "MEMORY.md", "IDENTITY.md", "USER.md" } }`，等待宿主一次性审批落盘。
+- **受管模式**：可选先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections: { soul, memory, identity, user } } })` 预检五份草稿，再一次性调用 `persona_commit_initialization` 或 `persona_rebuild_managed_profile` 传入 `{ profile, projections: { soul, memory, identity, user } }`，等待宿主一次性审批落盘。
 - **独立模式**：完成本地自检后按覆盖边界写入目标文件。
 
 ## 写入完成后的固定提示

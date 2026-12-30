@@ -39,6 +39,14 @@ openclaw gateway restart
 openclaw plugins inspect persona-plugin --runtime
 ```
 
+从本地源码仓库直接同步升级时，也可使用一键脚本（自动构建、在临时目录打包、带 `--force --no-enable --accept-capabilities` 覆盖安装并校验已安装产物的 SHA-256，可选加 `-- --restart` 重启 Gateway）：
+
+```sh
+npm run sync:local-openclaw
+# 或同步后自动重启 Gateway：
+npm run sync:local-openclaw -- --restart
+```
+
 用 `/persona status` 和 `/persona doctor` 复查。升级本身不应生成新版本或覆盖任何回答。如受管状态改变，先核实 Agent、工作区和存储位置，保留现场。不要运行 `/persona init` 试图找回原人格。
 
 ## 完成一次访谈

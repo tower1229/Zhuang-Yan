@@ -84,7 +84,7 @@ test("preflight and direct write hooks reject bad drafts without approval, only 
   fs.writeFileSync(file("SOUL.md"), files["SOUL.md"]);
   assert.match((await check(draft)).errors.join(), /freshness audit/);
   fs.writeFileSync(file("SOUL.md"), "old");
-  assert.deepEqual(await check(draft), { ok: true, warnings: [], preflight: true, written: false });
+  assert.deepEqual(await check(draft), { ok: true, warnings: [], preflight: true, written: false, interview_active: true });
   assert.deepEqual(await stores.interviewStore.entries(), before);
   assert.deepEqual(await stores.lifecycleStore.entries(), []);
   const ask = () => hook({ toolName, params: draft }, ctx);
@@ -198,4 +198,107 @@ test("preflight never calls optional model review and fails closed on unavailabl
   const result = await app.hooks.get("before_tool_call")(attempt, ctx);
   assert.equal(result.block, true);
   assert.equal(result.requireApproval, undefined);
+});
+
+const PYTHON_KEYWORDS = new Set([
+  "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+  "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+  "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+  "or", "pass", "raise", "return", "try", "while", "with", "yield",
+]);
+
+function collectPropertyKeys(schema, trail = "$", out = []) {
+  if (!schema || typeof schema !== "object") return out;
+  if (schema.properties && typeof schema.properties === "object") {
+    for (const [key, child] of Object.entries(schema.properties)) {
+      out.push({ key, path: `${trail}.${key}` });
+      collectPropertyKeys(child, `${trail}.${key}`, out);
+    }
+  }
+  if (schema.items) collectPropertyKeys(schema.items, `${trail}[]`, out);
+  for (const composite of ["anyOf", "oneOf", "allOf"]) {
+    if (Array.isArray(schema[composite])) {
+      schema[composite].forEach((child, index) => collectPropertyKeys(child, `${trail}.${composite}[${index}]`, out));
+    }
+  }
+  return out;
+}
+
+test("all registered persona tool schemas use identifier-safe keys and reject dotted or dot-split projections", async (t) => {
+  const { boot } = fixture(t);
+  const app = boot();
+  const checkedTools = new Set();
+  for (const tool of app.tools) {
+    checkedTools.add(tool.name);
+    const entries = collectPropertyKeys(tool.parameters, tool.name);
+    if (["persona_interview_advance", "persona_commit_initialization", "persona_rebuild_managed_profile"].includes(tool.name)) {
+      assert.ok(entries.length > 0, `${tool.name} should declare parameter properties`);
+    }
+    for (const { key, path } of entries) {
+      assert.match(key, /^[a-z][a-z0-9_]*$/, `Unsafe tool schema key ${path}`);
+      assert.equal(PYTHON_KEYWORDS.has(key), false, `Python keyword in tool schema ${path}`);
+    }
+  }
+  for (const requiredTool of ["persona_interview_advance", "persona_commit_initialization", "persona_rebuild_managed_profile"]) {
+    assert.ok(checkedTools.has(requiredTool), `Missing expected tool ${requiredTool}`);
+  }
+
+  const state = await completeInterview(app.tools);
+  const files = withSample(buildValidDraftFiles(), state);
+  const validDraft = commitInput(files);
+  assert.equal((await app.execute("persona_interview_advance", { action: "preflight", draft: validDraft })).ok, true);
+
+  const dotted = {
+    profile: files["persona/PERSONA_PROFILE.md"],
+    projections: {
+      "SOUL.md": files["SOUL.md"],
+      "MEMORY.md": files["MEMORY.md"],
+      "IDENTITY.md": files["IDENTITY.md"],
+      "USER.md": files["USER.md"],
+    },
+  };
+  const dottedRes = await app.execute("persona_interview_advance", { action: "preflight", draft: dotted });
+  assert.equal(dottedRes.ok, false);
+  assert.equal(dottedRes.code, "quality_gate_failed");
+
+  const split = {
+    profile: files["persona/PERSONA_PROFILE.md"],
+    projections: {
+      SOUL: { md: files["SOUL.md"] },
+      MEMORY: { md: files["MEMORY.md"] },
+      IDENTITY: { md: files["IDENTITY.md"] },
+      USER: { md: files["USER.md"] },
+    },
+  };
+  const splitRes = await app.execute("persona_interview_advance", { action: "preflight", draft: split });
+  assert.equal(splitRes.ok, false);
+  assert.equal(splitRes.code, "quality_gate_failed");
+});
+
+test("Step 8 directives carry complete PERSONA_PROFILE contract, motif placement, banned labels, and direct commit rules", async (t) => {
+  const { boot, ctx } = fixture(t);
+  const app = boot();
+  const state = await completeInterview(app.tools);
+  const injected = await app.hooks.get("before_prompt_build")({ prompt: "确认" }, ctx);
+  const text = injected.prependSystemContext;
+
+  assert.match(text, /# PERSONA_PROFILE/);
+  assert.match(text, /persona_id/);
+  assert.match(text, /primary_language \(use "中文", matching IDENTITY\.md Language\)/);
+  assert.match(text, /Language: 中文 \(matching PERSONA_PROFILE\.md primary_language\)/);
+  assert.match(text, /world_rhythm_constraints/);
+  assert.match(text, /base_environment \(describe the stable physical space.*without hardcoding a single time-of-day cue/);
+  assert.match(text, /default_home_style \(a single coherent, all-season or layered everyday homewear outfit; NEVER bare summer-only/);
+  assert.match(text, /occupation_style/);
+  assert.match(text, /aesthetic_bias/);
+  assert.match(text, /plausible_activities/);
+  assert.match(text, /companion, friend, mentor, assistant/);
+  assert.match(text, /projections: \{ soul, memory, identity, user \}/);
+  assert.match(text, /read_reference/);
+  assert.match(text, /Never invoke via exec\/scripts, never write workspace files directly/);
+  assert.doesNotMatch(text, /\$\{persona_origin_paragraph\}/);
+  assert.doesNotMatch(text, /PERSONA_INTERACTION_V1/);
+  if (state.sample?.occupation) {
+    assert.ok(text.includes(state.sample.occupation), "Step 8 directives should embed locked sample occupation");
+  }
 });

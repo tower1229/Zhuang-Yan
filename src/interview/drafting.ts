@@ -164,6 +164,7 @@ export interface DraftingBriefReady {
   origin_arc_guidance: string;
   user: string;
   user_notes_preservation: string;
+  profile_contract: string[];
   soul_template: string;
   soul_contract: string[];
   memory_contract: string[];
@@ -203,6 +204,12 @@ export function draftingBrief(state: InterviewSessionState, root: string): Draft
 
   const ageBand = state.sample.age_band ?? resolveAgeBand(state.persona_age);
   const langLabel = state.interview_language === "en" ? "English" : "Chinese (中文)";
+  const canonicalLanguage = state.interview_language === "en" ? "English" : "中文";
+  const sampleArea = state.sample.home_area
+    ? (state.sample.country_code === "CN"
+        ? state.sample.home_area
+        : `${state.sample.country_code}/${state.sample.home_area}`)
+    : undefined;
   const approvalNote =
     approval === "allow-once"
       ? "Approval granted for the last attempt only. Verify the tool result before reporting success."
@@ -235,6 +242,19 @@ export function draftingBrief(state: InterviewSessionState, root: string): Draft
     user_notes_preservation: state.user_facts.existing_notes
       ? "Existing USER.md Notes are automatically preserved and merged by targeted patching on commit. Do not copy unrelated private history into SOUL.md or PERSONA_PROFILE.md."
       : "Targeted patching preserves any existing USER.md Notes on commit. Keep USER.md clean and factual.",
+    profile_contract: [
+      'First non-empty line MUST be exactly "# PERSONA_PROFILE" (NOT "# PERSONA_PROFILE.md"). Use the exact 8 "##" headings and canonical snake_case keys below; never invent Title Case or localized keys.',
+      `## Meta: schema_version: 1.0, persona_id (lowercase slug), primary_language (use "${canonicalLanguage}", matching IDENTITY.md Language), home_city, home_country, home_timezone (copy locked city/country/timezone verbatim).`,
+      "## Identity: display_name, age, gender, mbti, life_stage (substantive life-stage prose, NEVER bare age like '27 岁'), living_style, occupation_style, base_environment (describe the stable physical space and furnishings without hardcoding a single time-of-day cue like '白天能看见...' so night scenes can reuse it cleanly), common_zones (list), routine_context (list).",
+      "## Soul: temperament, emotional_style, social_style, cognitive_style, values (list), aesthetic_bias (omit closeness_preference in draft; projected from USER.md).",
+      "## Stable Memory: long_term_habits (list), long_term_preferences (list) (optional: durable_commitments, recurring_patterns, important_non_temporal_facts).",
+      "## Daily Rhythm Tendencies: weekday_bias (list), weekend_bias (list), plus at least 3 of morning_bias / afternoon_bias / evening_bias / late_night_bias (lists; prefer putting an indoor settling/home rhythm first for evening/late_night). Optional world_rhythm_constraints MUST be single-line JSON with allowed keys (sleep, breakfast, lunch, dinner, work_or_study, exercise, errands, nightlife) and valid HH:MM {start,end} ranges (start !== end) — omit it rather than writing prose.",
+      "## Appearance Tendencies: default_home_style (a single coherent, all-season or layered everyday homewear outfit; NEVER bare summer-only T-shirt or 'A或B' / 'A or B' alternatives), default_outing_style, default_exercise_style, change_triggers (list), non_triggers (list), style_constraints (list).",
+      "## Scene Anchors: plausible_locations (list), plausible_activities (list).",
+      '## Constraint Rules: keyed lists "- must:", "- should:", "- avoid:" (NEVER "### must" subheadings); every item must be a substantive rule (>= 6 chars).',
+      `Locked sample motifs MUST appear verbatim in their target fields: base_environment includes ${sampleArea ? `"${sampleArea}" and ` : ""}"${state.sample.environment}"; occupation_style includes "${state.sample.occupation}"; aesthetic_bias includes "${state.sample.aesthetic}"; plausible_activities includes ${state.sample.hobbies.map((h) => `"${h}"`).join(" and ")}.`,
+      "Do NOT duplicate identical prose across fields. Do NOT place origin_paragraph, name_resonance_profile, or execution_trigger_protocol into PERSONA_PROFILE.md, and NEVER include user names, aliases, or USER.md Notes in PERSONA_PROFILE.md or SOUL.md.",
+    ],
     soul_template: template.split("## Boundaries")[0].trimEnd(),
     soul_contract: [
       `Write the ENTIRE SOUL.md in ${langLabel}, including ## Base Directives (NO English block inside a Chinese SOUL.md).`,
@@ -243,10 +263,12 @@ export function draftingBrief(state: InterviewSessionState, root: string): Draft
       "Boundaries: concrete behavioral boundaries including explicit anti-patterns.",
       "Vibe: natural, grounded everyday voice without generic AI clichés.",
       "Continuity: complete continuity section explaining how the persona stays grounded across sessions.",
+      "Independence: NEVER mention user names/aliases or copy USER.md Notes into SOUL.md.",
     ],
     memory_contract: [
       "Wrap managed content in <!-- PERSONA-SKILL:MEMORY:BEGIN --> and <!-- PERSONA-SKILL:MEMORY:END --> with all 4 sections: ## 1. Relationship State, ## 2. Effective Support Patterns, ## 3. Failed Or Avoided Patterns, ## 4. Stable Shared Context.",
       "Translate execution_trigger_protocol and interaction_guidance into 3-4 concrete Effective Support Patterns and 2 concrete Failed Or Avoided Patterns.",
+      "In ## 1. Relationship State, NEVER use generic relationship labels (companion, friend, mentor, assistant, 陪伴关系, 朋友关系, 导师关系).",
       "Never claim blanket user authorization or record old persona replacement history. External MEMORY.md content outside markers is preserved automatically.",
     ],
     completion_rule:
@@ -254,8 +276,9 @@ export function draftingBrief(state: InterviewSessionState, root: string): Draft
     approval_note: approvalNote,
     references: Object.keys(INTERVIEW_REFERENCES),
     submit: [
-      "Optionally run persona_interview_advance({ action: \"preflight\", draft: { profile, projections } }) to verify all 5 files before approval.",
-      `Call ${commitTool} once with { profile, projections: { "SOUL.md", "MEMORY.md", "IDENTITY.md", "USER.md" } }. Omit Avatar/Appearance from IDENTITY.md so third-party fields are preserved. Never write workspace files directly.`,
+      'If full examples are needed, call persona_interview_advance({ action: "read_reference", reference: "profile_guide" | "template_pack" | "drafting_spec" | "soul_template" }).',
+      'Run persona_interview_advance({ action: "preflight", draft: { profile, projections: { soul, memory, identity, user } } }) first and fix every reported error until ok: true.',
+      `Call ${commitTool} directly once with { profile, projections: { soul, memory, identity, user } }. Omit Avatar/Appearance from IDENTITY.md so third-party fields are preserved. Never invoke via exec/scripts, never write workspace files directly, and never leave raw control tokens (<ctrl...>) in any file.`,
       "Keep waiting on the pending tool call until approval resolves. Report completion only on ok: true. On deny, timeout, or cancel, stop and inform the user.",
     ],
   };
@@ -270,6 +293,7 @@ export function buildDraftingDirectives(
   }
   const ready = brief as DraftingBriefReady;
   const langLabel = state.interview_language === "en" ? "English" : "Chinese (中文)";
+  const canonicalLanguage = state.interview_language === "en" ? "English" : "中文";
   const lines: string[] = [
     ready.approval_note ??
       "The user confirmed the preview and the sample is locked. Execute the 5-stage derivation and commit now.",
@@ -279,11 +303,12 @@ export function buildDraftingDirectives(
     `2. Stage 2 (Life Stage & Locked Sample): ${ready.identity_selection.life_stage_rule} Use the locked city and anti-collapse anchors verbatim as factual grounding; do not invent contradictory cities, jobs, or shared history.`,
     `3. ${ready.origin_arc_guidance}`,
     "4. Stage 4 (Five-File Synthesis):",
-    `   - persona/PERSONA_PROFILE.md: Complete, structured profile in ${langLabel} with the exact 8 canonical sections: Meta, Identity (with locked city/age/MBTI and age-driven life_stage), Soul, Stable Memory, Daily Rhythm Tendencies (>=3 time-of-day biases and optional world_rhythm_constraints), Appearance Tendencies (concrete everyday clothing & colors), Scene Anchors (plausible/implausible scenes), and Constraint Rules. Do NOT place origin_paragraph, name_resonance_profile, or execution_trigger_protocol into PERSONA_PROFILE.md.`,
+    `   - persona/PERSONA_PROFILE.md (in ${langLabel}):`,
+    ...ready.profile_contract.map((rule) => `     * ${rule}`),
     ...ready.soul_contract.map((rule) => `   - SOUL.md: ${rule}`),
     ...ready.memory_contract.map((rule) => `   - MEMORY.md: ${rule}`),
-    "   - IDENTITY.md: Managed fields only (Name, Creature, Vibe, Emoji, Age, Gender, City, Home Country, Home Timezone, Language, MBTI). Omit Avatar and any external fields.",
-    `   - USER.md: Use the canonical managed fields below. ${ready.user_notes_preservation}`,
+    `   - IDENTITY.md: First non-empty line MUST be '- Name: ...'. Managed fields only (Name, Creature, Vibe, Emoji, Age, Gender, City, Home Country, Home Timezone, Language: ${canonicalLanguage} (matching PERSONA_PROFILE.md primary_language), MBTI). Omit Avatar and any external fields.`,
+    `   - USER.md: Use the canonical managed fields below verbatim. ${ready.user_notes_preservation}`,
     "5. Stage 5 (Preflight & Commit):",
     ...ready.submit.map((step) => `   - ${step}`),
     `   - Completion: ${ready.completion_rule}`,

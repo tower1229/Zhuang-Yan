@@ -36,9 +36,9 @@ flowchart TD
 | Step 2 | 2 选项人物性别（`Male` / `Female`） | 仅二选一 |
 | Step 3/4 | 合并呈现推荐 MBTI 与 3 个动态英文候选名 | 严格按性别与 MBTI 气质生成，排除旧名与已拒名；支持换一批、自定义中英文名、直接改 MBTI |
 | Step 5 | 直接输入 `16–99` 整数年龄（无年龄段菜单） | 年龄直接驱动 `life_stage`、`<= 22` 默认校园/学生语境、作息与活动半径 |
-| Step 6 | 完整 5 维[相处方式](../references/protocols/initialization-flow.md#step-6-采集完整-5-维交互偏好) | 每轮 1 项（<= 3 选项）；重建时检测已有 5 维偏好支持一键沿用 / 修改 / 重选 |
+| Step 6 | 完整 5 维[相处方式](../references/protocols/initialization-flow.md#step-6-采集完整-5-维交互偏好) | 每轮 1 项（<= 3 选项）；重建时检测已有偏好（完整 5 项支持一键沿用 / 修改 / 重选；部分 1–4 项支持沿用已有项并只补齐缺失项） |
 | Step 7 | 展示保留的 `USER.md` 摘要与已有 `Notes` | 补齐缺失称呼与显式询问代词，追加 1 个可跳过的开放习惯/边界问题 |
-| Step 8 | 自然搭档视角预览、修改跳转或确认 | 禁止粘贴原始用户选项文案；确认后锁定抽样，走 5 阶段起草与 `{ profile, projections }` 预检提交 |
+| Step 8 | 自然搭档视角预览、修改跳转或确认 | 禁止粘贴原始用户选项文案；确认后锁定抽样，走 5 阶段起草与 `{ profile, projections: { soul, memory, identity, user } }` 预检提交 |
 
 进入 Step 8 确认后，用 `node:crypto.randomInt` 锁定本轮抽样，并按 5 阶段流水线推导：
 1. **Name Resonance**：基于中/英文名文化意象校准氛围与色温，不覆盖 MBTI、年龄或城市；

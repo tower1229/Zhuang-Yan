@@ -81,6 +81,11 @@ function patchFields(
     seen.add(key);
     lines.push(updates.get(key) + (line.match(/\r?\n$/)?.[0] ?? ""));
   }
+  if (removeLegacyHeading) {
+    while (lines.length > 0 && lines[0].trim() === "") {
+      lines.shift();
+    }
+  }
   const current = lines.join("");
   const missing = fields.filter(([key]) => !seen.has(key));
   if (!missing.length) return current;

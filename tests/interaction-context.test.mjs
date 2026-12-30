@@ -420,4 +420,63 @@ test("R09 Dashboard private chat injects USER.md preferences while group/cron/su
     false,
   );
   assert.equal(read.mock.callCount(), 3);
+
+  // 5. Real OpenClaw Dashboard WebChat passes channel="webchat", channelId="webchat", chatId="webchat"
+  const liveDashboardOwner = {
+    ...owner,
+    sessionKey: dashboardKey,
+    channel: "webchat",
+    messageProvider: "webchat",
+    channelId: "webchat",
+    chatId: "webchat",
+    senderId: "gateway-owner",
+  };
+  assert.ok((await prompt(liveDashboardOwner)).includes(marker));
+  assert.equal(read.mock.callCount(), 4);
+
+  // Non-webchat channel with chatId="webchat" or conflicting chatId="group" must still be blocked
+  assert.equal(
+    (await prompt({ ...liveDashboardOwner, channel: "telegram", messageProvider: "telegram" })).includes(marker),
+    false,
+  );
+  assert.equal(
+    (await prompt({ ...liveDashboardOwner, chatId: "group" })).includes(marker),
+    false,
+  );
+  assert.equal(read.mock.callCount(), 4);
+
+  // 6. Real OpenClaw main WebChat (agent:main:main) also passes channel="webchat", channelId="webchat", chatId="webchat"
+  const liveMainWebchatOwner = {
+    ...owner,
+    sessionKey: "agent:main:main",
+    channel: "webchat",
+    messageProvider: "webchat",
+    channelId: "webchat",
+    chatId: "webchat",
+    senderId: "gateway-owner",
+  };
+  assert.ok((await prompt(liveMainWebchatOwner)).includes(marker));
+  assert.equal(read.mock.callCount(), 5);
+
+  const liveMainWebchatPinned = {
+    ...webchat,
+    sessionKey: "agent:main:main",
+    channel: "webchat",
+    messageProvider: "webchat",
+    channelId: "webchat",
+    chatId: "webchat",
+  };
+  assert.ok((await prompt(liveMainWebchatPinned, pinned)).includes(marker));
+  assert.equal(read.mock.callCount(), 6);
+
+  // Non-webchat channel or conflicting chatId on main route must remain blocked
+  assert.equal(
+    (await prompt({ ...liveMainWebchatOwner, channel: "telegram", messageProvider: "telegram" })).includes(marker),
+    false,
+  );
+  assert.equal(
+    (await prompt({ ...liveMainWebchatPinned, chatId: "other" }, pinned)).includes(marker),
+    false,
+  );
+  assert.equal(read.mock.callCount(), 6);
 });

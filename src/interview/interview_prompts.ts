@@ -12,77 +12,16 @@ import type {
   InterviewSessionState,
   StoredPersonaRecordV2,
 } from "../types/persona_contract";
+import { detectExplicitInitIntent, type ExplicitInitIntent } from "./init_intent";
 import { buildDraftingDirectives, draftingBrief } from "./drafting";
 
-export { nextMissingSupportField, SUPPORT_MODE_ORDER, SUPPORT_MODE_VALUES };
-
-export interface ExplicitInitIntent {
-  mode: "init" | "rebuild";
-  language: "zh" | "en";
-  cityPool?: string;
-  requestedCityRaw?: string;
-}
-
-function stripZhCityParticles(raw: string): string {
-  let cleaned = raw.trim();
-  let prev = "";
-  while (cleaned !== prev) {
-    prev = cleaned;
-    cleaned = cleaned
-      .replace(/(?:好了|就行|即可)$/u, "")
-      .replace(/[吧呢啊呀嘛啦哦了]+$/u, "")
-      .trim();
-  }
-  return cleaned;
-}
-
-function parseGeographicIntent(text: string): Pick<ExplicitInitIntent, "cityPool" | "requestedCityRaw"> {
-  const regionMatch = text.match(/--region\s+([A-Za-z]{2})\b/i);
-  const cityFlagMatch = text.match(/--city\s+([^\n]+?)(?=\s+--|$)/i);
-  const zhCityMatch = text.match(/(?:城市选|常住地选)\s*([^\s，。！？,.;!?]+)/);
-  const flagCity = cityFlagMatch?.[1]?.trim() ?? "";
-  const zhCity = zhCityMatch?.[1] ? stripZhCityParticles(zhCityMatch[1]) : "";
-  if (flagCity && zhCity && flagCity !== zhCity) {
-    return {};
-  }
-  const cityValue = flagCity || zhCity;
-  const globalMatch = /--global\b|全球随机|全球城市|\bglobal\s+city\b/i.test(text);
-
-  const selectorCount = Number(Boolean(regionMatch)) + Number(Boolean(cityValue)) + Number(globalMatch);
-  if (selectorCount !== 1) {
-    return {};
-  }
-  if (regionMatch) {
-    return { cityPool: regionMatch[1].toUpperCase() };
-  }
-  if (cityValue) {
-    return { requestedCityRaw: cityValue };
-  }
-  return { cityPool: "global" };
-}
-
-export function detectExplicitInitIntent(userMessage: string): ExplicitInitIntent | null {
-  const text = userMessage.trim();
-  if (!text) return null;
-  const geo = parseGeographicIntent(text);
-  if (/^(?:rebuild persona|regenerate persona settings)/i.test(text)) {
-    return { mode: "rebuild", language: "en", ...geo };
-  }
-  if (/^(?:重建人格|重新生成人格|重置人格)/.test(text)) {
-    return { mode: "rebuild", language: "zh", ...geo };
-  }
-  if (/^(?:initialize persona|run persona initialization)/i.test(text)) {
-    return { mode: "init", language: "en", ...geo };
-  }
-  if (/^(?:调用\s*persona\s*进行初始化|初始化人格|\/persona\s+init)/i.test(text)) {
-    return {
-      mode: /--rebuild\b/i.test(text) ? "rebuild" : "init",
-      language: /--en\b/i.test(text) ? "en" : "zh",
-      ...geo,
-    };
-  }
-  return null;
-}
+export {
+  detectExplicitInitIntent,
+  nextMissingSupportField,
+  SUPPORT_MODE_ORDER,
+  SUPPORT_MODE_VALUES,
+  type ExplicitInitIntent,
+};
 
 export interface UserMdGapInspection {
   exists: boolean;
@@ -220,11 +159,22 @@ export function formatInterviewStartMessage(state: InterviewSessionState): strin
     : "开始人物初始化采访。第一步：你的 MBTI 是什么？（直接回复 4 位类型代码即可，例如 INTJ、ENFP）";
 }
 
-function hasAllSavedPreferences(
+function savedPreferenceEntries(
   saved: InterviewSessionState["saved_preferences"],
-): saved is SupportReceptionMode {
-  return Boolean(saved && SUPPORT_MODE_ORDER.every((field) => Boolean(saved[field])));
+): Array<[keyof SupportReceptionMode, string]> {
+  if (!saved) return [];
+  const entries: Array<[keyof SupportReceptionMode, string]> = [];
+  for (const field of SUPPORT_MODE_ORDER) {
+    const val = saved[field];
+    if (typeof val === "string" && val.trim()) {
+      entries.push([field, val]);
+    }
+  }
+  return entries;
 }
+
+const DIRECT_TOOL_CALL_RULE =
+  "Call persona_interview_advance directly without narrating or pre-announcing the tool call to the user.";
 
 export function buildActiveInterviewInjection(
   state: InterviewSessionState,
@@ -247,6 +197,7 @@ export function buildActiveInterviewInjection(
         ? "Ask the user to confirm: A. Continue / B. Cancel."
         : "请用户确认：A. 继续 / B. 取消。",
       'When the user responds, call persona_interview_advance({ action: "confirm_overwrite", confirmed: true | false }).',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -255,6 +206,7 @@ export function buildActiveInterviewInjection(
       header,
       "Step 1 (Human MBTI): Ask directly for the user's 4-letter MBTI code (e.g. INTJ, ENFP). Do NOT render a 16-option menu.",
       'When the user provides a valid 4-letter MBTI code, call persona_interview_advance({ action: "set_human_mbti", human_mbti: "<CODE>" }).',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -263,6 +215,7 @@ export function buildActiveInterviewInjection(
       header,
       `Step 2 (Persona Gender): User MBTI is ${state.human_mbti}. Ask for the persona's gender with 2 concise options (${en ? "Male / Female" : "男 / 女"}).`,
       'When the user responds, call persona_interview_advance({ action: "set_gender", gender: "Male" | "Female" }).',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -286,6 +239,7 @@ export function buildActiveInterviewInjection(
       '- Picked/custom name: persona_interview_advance({ action: "set_name", persona_name: "<name>", rejected_names: [...] })',
       '- Refresh batch: persona_interview_advance({ action: "set_name", rejected_names: ["<shown1>", "<shown2>", "<shown3>"] }) (omit persona_name)',
       '- Override partner MBTI: persona_interview_advance({ action: "set_partner_mbti", partner_mbti: "<CODE>" })',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -295,6 +249,7 @@ export function buildActiveInterviewInjection(
       `Step 5 (Persona Age): Persona so far is ${state.persona_name} (${state.persona_gender}, ${state.persona_mbti}).`,
       "Ask directly for an integer age (16-99). Do NOT render an age-range menu.",
       'When the user replies with an age, call persona_interview_advance({ action: "set_age", persona_age: <integer> }).',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -312,14 +267,14 @@ export function buildActiveInterviewInjection(
         '- Save edit and return directly to Step 8: persona_interview_advance({ action: "set_support_mode", support_field: "<field>", support_value: "<value>" })',
         '- Keep unchanged and return directly to Step 8: persona_interview_advance({ action: "set_support_mode", skip_remaining: true })',
         "Do NOT advance to Step 7 when returning from preview.",
+        DIRECT_TOOL_CALL_RULE,
       ].join("\n");
     }
 
     const hasAnsweredAny = Object.keys(state.support_reception_mode).length > 0;
-    if (!hasAnsweredAny && hasAllSavedPreferences(state.saved_preferences)) {
-      const summary = SUPPORT_MODE_ORDER.map(
-        (field) => `${field}=${state.saved_preferences![field]}`,
-      ).join(", ");
+    const savedEntries = savedPreferenceEntries(state.saved_preferences);
+    if (!hasAnsweredAny && savedEntries.length === SUPPORT_MODE_ORDER.length) {
+      const summary = savedEntries.map(([field, val]) => `${field}=${val}`).join(", ");
       return [
         header,
         `Step 6 (Support Reception Mode — Rebuild Reuse): Saved 5-dimension preferences found: ${summary}.`,
@@ -329,6 +284,22 @@ export function buildActiveInterviewInjection(
         '- On A (reuse all 5): call persona_interview_advance({ action: "set_support_mode", reuse_saved: true }).',
         '- On B (edit one based on saved 5): ask which dimension and new value, then call persona_interview_advance({ action: "set_support_mode", reuse_saved: true, support_field: "<field>", support_value: "<value>" }).',
         '- On C (re-select one by one): ask ONE dimension at a time and call persona_interview_advance({ action: "set_support_mode", support_field: "<field>", support_value: "<value>" }).',
+        DIRECT_TOOL_CALL_RULE,
+      ].join("\n");
+    }
+    if (!hasAnsweredAny && savedEntries.length > 0) {
+      const summary = savedEntries.map(([field, val]) => `${field}=${val}`).join(", ");
+      const remaining = SUPPORT_MODE_ORDER.length - savedEntries.length;
+      return [
+        header,
+        `Step 6 (Support Reception Mode — Partial Rebuild Reuse): Found ${savedEntries.length}/5 saved preferences (${summary}); ${remaining} dimension(s) missing.`,
+        en
+          ? `Show the ${savedEntries.length} saved preference(s) concisely and offer: A. Keep saved ${savedEntries.length} and fill only the remaining ${remaining} / B. Re-select all 5 one by one.`
+          : `简明展示已有的 ${savedEntries.length} 项偏好，并让用户选择：A. 沿用已有 ${savedEntries.length} 项并仅补选剩余 ${remaining} 项 / B. 重新逐项选择全部 5 项。`,
+        '- On A (keep saved & fill remaining): call persona_interview_advance({ action: "set_support_mode", reuse_saved: true }).',
+        '- On B (re-select all 5): ask 1/5 (expressiveness) and call persona_interview_advance({ action: "set_support_mode", support_field: "expressiveness", support_value: "low" | "medium" | "high" }).',
+        '- If the user explicitly asks to skip preferences: call persona_interview_advance({ action: "set_support_mode", skip_remaining: true }).',
+        DIRECT_TOOL_CALL_RULE,
       ].join("\n");
     }
 
@@ -337,6 +308,7 @@ export function buildActiveInterviewInjection(
       return [
         header,
         'All 5 support preferences are recorded. Call persona_interview_advance({ action: "set_support_mode", skip_remaining: true }) to advance to Step 7.',
+        DIRECT_TOOL_CALL_RULE,
       ].join("\n");
     }
     const promptSpec = SUPPORT_FIELD_PROMPTS[nextField][state.interview_language];
@@ -346,6 +318,7 @@ export function buildActiveInterviewInjection(
       promptSpec.question,
       ...promptSpec.options.map((opt) => `- ${opt}`),
       `When the user answers, call persona_interview_advance({ action: "set_support_mode", support_field: "${nextField}", support_value: "${SUPPORT_MODE_VALUES[nextField].join('" | "')}" }). If the user explicitly asks to skip remaining preferences, pass skip_remaining: true.`,
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -386,6 +359,7 @@ export function buildActiveInterviewInjection(
         : "No existing USER.md Notes detected.",
       "Collect any missing `call_them` and `pronouns` (you MUST explicitly ask about pronouns if missing; if the user prefers to leave pronouns blank, record pronouns_asked: true). Also ask ONE optional open question about durable habits, restrictions, sensitivities, or boundaries they want remembered (explicitly skippable -> notes_asked: true).",
       'When the user responds, call persona_interview_advance({ action: "set_user_facts", user_facts: { reuse_existing?: true, name?, call_them?, pronouns?, pronouns_asked?, timezone?, notes?, notes_asked? } }).',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 
@@ -409,6 +383,7 @@ export function buildActiveInterviewInjection(
       '- Confirm: persona_interview_advance({ action: "confirm_preview", confirmed: true })',
       '- Cancel: persona_interview_advance({ action: "confirm_preview", confirmed: false })',
       '- Edit a step: persona_interview_advance({ action: "confirm_preview", jump_to_step: 2 | 3 | 5 | 6 | 7 })',
+      DIRECT_TOOL_CALL_RULE,
     ].join("\n");
   }
 

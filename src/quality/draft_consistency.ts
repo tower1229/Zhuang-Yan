@@ -7,6 +7,39 @@ function equalFact(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
+const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
+  zh: "zh",
+  "zh-cn": "zh",
+  "zh-hans": "zh",
+  "zh-sg": "zh",
+  "zh-tw": "zh",
+  "zh-hant": "zh",
+  "zh-hk": "zh",
+  chinese: "zh",
+  中文: "zh",
+  简体中文: "zh",
+  繁体中文: "zh",
+  汉语: "zh",
+  普通话: "zh",
+  en: "en",
+  "en-us": "en",
+  "en-gb": "en",
+  "en-au": "en",
+  "en-ca": "en",
+  english: "en",
+  英文: "en",
+  英语: "en",
+};
+
+export function normalizeLanguageTag(value: string): string {
+  const normalized = value.trim().toLowerCase().replace(/_/g, "-");
+  return LANGUAGE_ALIASES[normalized] ?? normalized;
+}
+
+function equalLanguage(a: string, b: string): boolean {
+  return normalizeLanguageTag(a) === normalizeLanguageTag(b);
+}
+
 function userValue(text: string, field: string): string | undefined {
   const matches = [...text.matchAll(new RegExp(`^- ${field}:[ \\t]*(.*)$`, "gim"))];
   return matches.length === 1 ? matches[0][1].trim() : undefined;
@@ -35,9 +68,10 @@ export function validateDraftConsistency(
   ] as const;
   for (const [key, field, value, locked] of facts) {
     const actual = card[key];
+    const matches = key === "language" ? equalLanguage : equalFact;
     if (!actual) {
       errors.push(`IDENTITY.md is missing managed field: ${key}`);
-    } else if (!value || !equalFact(actual, value)) {
+    } else if (!value || !matches(actual, value)) {
       errors.push(`IDENTITY.md ${key} does not match PERSONA_PROFILE.md ${field}`);
     }
     if (locked && (!value || !equalFact(locked, value))) {

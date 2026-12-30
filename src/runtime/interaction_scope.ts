@@ -37,12 +37,19 @@ export function privateTurn(ctx: PromptContext, agentId: string, devicePin: stri
   if (ctx.messageProvider && ctx.channel && ctx.messageProvider !== ctx.channel) return false;
   const senderId = ctx.senderId ?? sender?.id;
   if (owner && owner !== identity(ctx, ctx.channel, ctx.accountId, senderId)) return false;
-  if ([ctx.chatId, chat?.id].some((id) => id && id !== ctx.sessionKey && id !== senderId)) return false;
   const prefix = `agent:${agentId}:`;
   if (!ctx.sessionKey?.startsWith(prefix)) return false;
   const route = ctx.sessionKey.slice(prefix.length);
   if (/(?:^|:)(?:group|channel|thread|topic|cron|subagent)(?=:|$)/i.test(route)) return false;
   const isDashboard = /^dashboard:[0-9a-f-]+$/i.test(route);
+  const isDashboardWebchat = isDashboard && (!ctx.channel || ctx.channel === "webchat");
+  const isMainWebchat = route === "main" && ctx.channel === "webchat";
+  const isAllowedChatId = (id: string) =>
+    id === ctx.sessionKey ||
+    id === senderId ||
+    (isDashboardWebchat && (id === "webchat" || id === "dashboard")) ||
+    (isMainWebchat && id === "webchat");
+  if ([ctx.chatId, chat?.id].some((id) => id && !isAllowedChatId(id))) return false;
   if (route !== "main" && !isDashboard) {
     // OpenClaw supports per-peer, per-channel-peer and per-account-channel-peer DMs.
     const direct = /^(?:([^:]+):(?:([^:]+):)?)?direct:([^:]+)$/.exec(route);
@@ -66,8 +73,8 @@ export function privateTurn(ctx: PromptContext, agentId: string, devicePin: stri
     return Boolean(
       (devicePin ? ctx.requesterDeviceId === devicePin : Boolean(owner)) &&
       allowedChannelId &&
-      (!ctx.chatId || ctx.chatId === ctx.sessionKey || ctx.chatId === senderId) &&
-      (!chat?.id || chat.id === ctx.sessionKey || chat.id === senderId) &&
+      (!ctx.chatId || isAllowedChatId(ctx.chatId)) &&
+      (!chat?.id || isAllowedChatId(chat.id)) &&
       (!ctx.chatId || !chat?.id || ctx.chatId === chat.id) &&
       Boolean(senderId?.trim()),
     );
@@ -77,10 +84,14 @@ export function privateTurn(ctx: PromptContext, agentId: string, devicePin: stri
     return Boolean(owner && senderId && (ctx.chatId === senderId || chat?.id === senderId) &&
       (route !== "main" || chat?.type === "direct" || chat?.type === "private"));
   }
-  // Main webchat can use the session key as its channelId. A configured
-  // dedicated device pin restricts this fallback even for an owner.
+  // Main webchat can use the session key or "webchat" as its channelId/chatId.
+  // A configured dedicated device pin restricts this fallback even for an owner.
+  const allowedMainChatId = (id: string) => id === ctx.sessionKey || id === "webchat";
   return Boolean((devicePin ? ctx.requesterDeviceId === devicePin : owner) &&
     (!ctx.channelId || ctx.channelId === "webchat" || ctx.channelId === ctx.sessionKey) &&
-    route === "main" && ctx.chatId === ctx.sessionKey && (!chat?.id || chat.id === ctx.sessionKey) &&
+    route === "main" &&
+    Boolean(ctx.chatId && allowedMainChatId(ctx.chatId)) &&
+    (!chat?.id || allowedMainChatId(chat.id)) &&
+    (!chat?.id || ctx.chatId === chat.id) &&
     ctx.senderId?.trim() && ctx.senderId === sender?.id);
 }

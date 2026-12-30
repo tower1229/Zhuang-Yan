@@ -39,10 +39,10 @@ export function readDraftFiles(value: unknown): PersonaWorkspaceDraftFiles {
   const markdown = (text: unknown) => (typeof text === "string" ? text : "");
   return {
     "persona/PERSONA_PROFILE.md": markdown(input.profile),
-    "SOUL.md": markdown(projections["SOUL.md"]),
-    "MEMORY.md": markdown(projections["MEMORY.md"]),
-    "IDENTITY.md": markdown(projections["IDENTITY.md"]),
-    "USER.md": markdown(projections["USER.md"]),
+    "SOUL.md": markdown(projections.soul),
+    "MEMORY.md": markdown(projections.memory),
+    "IDENTITY.md": markdown(projections.identity),
+    "USER.md": markdown(projections.user),
   };
 }
 
@@ -59,16 +59,28 @@ const COMMIT_FILES_SCHEMA = {
     projections: {
       type: "object",
       additionalProperties: false,
-      required: ["SOUL.md", "MEMORY.md", "IDENTITY.md", "USER.md"],
+      required: ["soul", "memory", "identity", "user"],
       properties: {
-        "SOUL.md": { type: "string", minLength: 1 },
-        "MEMORY.md": { type: "string", minLength: 1 },
-        "IDENTITY.md": {
+        soul: {
           type: "string",
           minLength: 1,
-          description: "Managed identity fields only. Omit Avatar and other external fields.",
+          description: "Full drafted SOUL.md markdown content.",
         },
-        "USER.md": { type: "string", minLength: 1 },
+        memory: {
+          type: "string",
+          minLength: 1,
+          description: "Managed MEMORY.md markdown content.",
+        },
+        identity: {
+          type: "string",
+          minLength: 1,
+          description: "Managed IDENTITY.md fields only. Omit Avatar and other external fields.",
+        },
+        user: {
+          type: "string",
+          minLength: 1,
+          description: "Managed USER.md markdown content.",
+        },
       },
     },
   },
@@ -135,7 +147,7 @@ const INTERVIEW_ADVANCE_SCHEMA = {
     reuse_saved: {
       type: "boolean",
       description:
-        "Reuse saved 5-dimension preferences from USER.md during rebuild (Step 6). Can be combined with support_field + support_value to modify a single preference while keeping the rest of the saved 5 dimensions.",
+        "Reuse saved preferences from USER.md during rebuild (Step 6): advances to Step 7 when all 5 dimensions are present (optionally with a single support_field + support_value override), or seeds partial saved dimensions and continues asking only the remaining missing dimensions.",
     },
     skip_remaining: {
       type: "boolean",
@@ -218,7 +230,8 @@ export function createPersonaTools(deps: {
           llmReviewTimeoutMs: runtimeCfg.llmReviewTimeoutMs,
         }),
     );
-    return wrapToolPayload(result);
+    const interviewActive = result.ok === true || result.code === "interview_not_ready" ? false : true;
+    return wrapToolPayload({ ...result, interview_active: interviewActive });
   };
 
   return [
@@ -267,13 +280,20 @@ export function createPersonaTools(deps: {
       async execute(_callId, params) {
         const raw = isPlainRecord(params) ? params : {};
         if (raw.action === "read_reference") {
-          return wrapToolPayload(
-            await interviewManager.readReference(sessionKey, workspaceKey, raw.reference, raw.page),
+          const refResult = await interviewManager.readReference(
+            sessionKey,
+            workspaceKey,
+            raw.reference,
+            raw.page,
           );
+          const refActive = refResult.ok === true ? true : refResult.code === "interview_not_ready" ? false : true;
+          return wrapToolPayload({ ...refResult, interview_active: refActive });
         }
         if (raw.action === "preflight") {
           const interview = await interviewManager.readyInterview(sessionKey, workspaceKey);
-          if (!interview) return wrapToolPayload({ ok: false, code: "interview_not_ready" });
+          if (!interview) {
+            return wrapToolPayload({ ok: false, code: "interview_not_ready", interview_active: false });
+          }
           const result = await lifecycleService.preflightDraft({
             workspaceDir,
             agentId,
@@ -282,7 +302,7 @@ export function createPersonaTools(deps: {
             isRebuild: interview.mode === "rebuild",
             files: readDraftFiles(raw.draft),
           });
-          return wrapToolPayload({ ...result, preflight: true, written: false });
+          return wrapToolPayload({ ...result, preflight: true, written: false, interview_active: true });
         }
 
         const language: "zh" | "en" = raw.language === "en" ? "en" : "zh";
@@ -296,6 +316,7 @@ export function createPersonaTools(deps: {
           if (hasCityPool && hasRequestedCity) {
             return wrapToolPayload({
               ok: false,
+              interview_active: false,
               message:
                 language === "en"
                   ? "Choose either city_pool or requested_city, not both."
@@ -311,6 +332,7 @@ export function createPersonaTools(deps: {
               if (!hasRegion(regionCode)) {
                 return wrapToolPayload({
                   ok: false,
+                  interview_active: false,
                   message:
                     language === "en"
                       ? `Unknown city_pool region "${raw.city_pool}". Use "global" or a valid 2-letter country code.`
@@ -325,6 +347,7 @@ export function createPersonaTools(deps: {
             if (!requestedCity) {
               return wrapToolPayload({
                 ok: false,
+                interview_active: false,
                 message:
                   language === "en"
                     ? `Unknown or ambiguous city "${raw.requested_city}". Use CC/Area/City.`
@@ -374,10 +397,12 @@ export function createPersonaTools(deps: {
         };
 
         const result = await interviewManager.advance(sessionKey, advanceInput);
+        const interviewActive = Boolean(result.state?.active);
         if (result.ok && result.state?.step === 8 && result.state.preview_confirmed) {
           const brief = interviewManager.draftingBrief(result.state);
           return wrapToolPayload({
             ...result,
+            interview_active: interviewActive,
             drafting: brief,
             guidance: buildDraftingDirectives(result.state, brief),
           });
@@ -385,10 +410,11 @@ export function createPersonaTools(deps: {
         if (result.ok && result.state) {
           return wrapToolPayload({
             ...result,
+            interview_active: interviewActive,
             guidance: interviewManager.buildActiveInterviewInjection(result.state, workspaceDir),
           });
         }
-        return wrapToolPayload(result);
+        return wrapToolPayload({ ...result, interview_active: interviewActive });
       },
     },
     {
@@ -396,7 +422,7 @@ export function createPersonaTools(deps: {
       catalogMode: "direct-only",
       label: "Commit Persona initialization",
       description:
-        "After Step 8 preview confirmation, submit { profile, projections } for all five files. Preflight and one-time approval run automatically. Preserves Avatar, existing USER.md Notes, and external MEMORY.md content.",
+        "After Step 8 preview confirmation, submit { profile, projections: { soul, memory, identity, user } } for all five files. Preflight and one-time approval run automatically. Preserves Avatar, existing USER.md Notes, and external MEMORY.md content.",
       parameters: COMMIT_FILES_SCHEMA,
       async execute(_callId, params) {
         return handleCommit(false, params);
@@ -407,7 +433,7 @@ export function createPersonaTools(deps: {
       catalogMode: "direct-only",
       label: "Rebuild managed Persona Profile",
       description:
-        "After Step 8 preview confirmation, submit { profile, projections } for all five files. Preflight and one-time approval run automatically. Preserves Avatar, existing USER.md Notes, and external MEMORY.md content.",
+        "After Step 8 preview confirmation, submit { profile, projections: { soul, memory, identity, user } } for all five files. Preflight and one-time approval run automatically. Preserves Avatar, existing USER.md Notes, and external MEMORY.md content.",
       parameters: COMMIT_FILES_SCHEMA,
       async execute(_callId, params) {
         return handleCommit(true, params);

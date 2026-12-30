@@ -250,7 +250,7 @@ export function registerPersonaV2Plugin(
           return {
             prependSystemContext: [
               `[PERSONA_INIT_TRIGGER mode=${mode} language=${explicitIntent.language}${geoTag ? ` ${geoTag}` : ""}]`,
-              `The user explicitly requested persona ${explicitIntent.mode}. Call persona_interview_advance(${JSON.stringify(startArgs)}) first before asking interview questions.`,
+              `The user explicitly requested persona ${explicitIntent.mode}. Call persona_interview_advance(${JSON.stringify(startArgs)}) directly without narrating or announcing tool calls before asking interview questions.`,
               existing.length > 0
                 ? `Existing workspace targets detected (${existing.join(", ")}); overwrite confirmation is required at Step 0.`
                 : "No existing workspace targets; interview starts at Step 1.",

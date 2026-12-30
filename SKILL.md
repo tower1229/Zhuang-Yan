@@ -72,7 +72,7 @@ metadata:
 #### 受管模式的 Step 8
 
 1. 预览确认后，插件锁定本轮程序化抽样并注入 5 阶段起草合同（`name_resonance_profile` -> 年龄驱动 `life_stage` 与锁定抽样 -> 6 类 `Origin Arc` 压缩 -> 五文件分层合成 -> 预检与提交）。
-2. 可先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections } })` 预检五份草稿，修正全部错误后再调用对应的 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`，一次性传入 `{ profile, projections: { "SOUL.md", "MEMORY.md", "IDENTITY.md", "USER.md" } }`。`IDENTITY.md` 省略 `Avatar` / `Appearance`，由插件定点保留。禁止在工具失败时改用直接写入，不要通过脚本调用。
+2. 可先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections: { soul, memory, identity, user } } })` 预检五份草稿，修正全部错误后再调用对应的 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`，一次性传入 `{ profile, projections: { soul, memory, identity, user } }`。`IDENTITY.md` 省略 `Avatar` / `Appearance`，由插件定点保留。禁止在工具失败时改用直接写入，不要通过脚本调用。
 3. 遇到 `pending_tools`，等待原 `runId`。关闭本轮可能取消请求。拒绝、超时或取消后停止，等待用户明确要求重试。中断后先核实 `/persona status`。
 4. 若返回 `projection_pending`，说明尚未同步。先执行 `/persona doctor`，按提示重试同一批准稿或执行 `/persona recover`。不得重复提交新版本。
 

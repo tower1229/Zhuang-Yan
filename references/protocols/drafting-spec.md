@@ -82,7 +82,7 @@
 
 ### Stage 5：Freshness + Quality Audit（查重、质量门禁与提交）
 
-执行[质量风险清单](#9-质量风险清单与提交前检查)。受管模式可先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections } })` 验证，全部通过后一次性提交给 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`。
+执行[质量风险清单](#9-质量风险清单与提交前检查)。受管模式先调用 `persona_interview_advance({ action: "preflight", draft: { profile, projections: { soul, memory, identity, user } } })` 验证，全部通过后一次性提交给 `persona_commit_initialization` 或 `persona_rebuild_managed_profile`。
 
 ---
 
@@ -157,11 +157,11 @@
 | 章节 | 必填要点 |
 | --- | --- |
 | `## Meta` | `schema_version: 1.0`、`persona_id`、`primary_language`、`home_city`、`home_country`、`home_timezone`（`revision`/`updated_at` 由插件维护） |
-| `## Identity` | `display_name`、`age`、`gender`、`mbti`、实质性的 `life_stage`（非纯数字年龄）、`living_style`、`occupation_style`、`base_environment`、`common_zones`、`routine_context`、`mobility_radius` |
+| `## Identity` | `display_name`、`age`、`gender`、`mbti`、实质性的 `life_stage`（非纯数字年龄）、`living_style`、`occupation_style`、`base_environment`（描写稳定的物理空间与陈设，避免写死“白天能看见……”等单一时段光线）、`common_zones`、`routine_context`、`mobility_radius` |
 | `## Soul` | `temperament`、`emotional_style`、`social_style`、`cognitive_style`、`values`、`aesthetic_bias`（草稿省略 `closeness_preference`，由插件从 `USER.md` 投影兼容值） |
 | `## Stable Memory` | `long_term_habits`、`long_term_preferences`、`durable_commitments`、`recurring_patterns`、`important_non_temporal_facts`（不写用户经历或当天事件） |
-| `## Daily Rhythm Tendencies` | `weekday_bias`、`weekend_bias`，以及 `morning_bias` / `afternoon_bias` / `evening_bias` / `late_night_bias`（至少 3 项非空，推荐全部填写）；可选单行 `world_rhythm_constraints` JSON |
-| `## Appearance Tendencies` | 具体的日常穿搭与色系：`default_home_style`、`default_outing_style`、`default_exercise_style`，以及 `change_triggers`、`non_triggers`、`style_constraints`、`appearance_priority` |
+| `## Daily Rhythm Tendencies` | `weekday_bias`、`weekend_bias`，以及 `morning_bias` / `afternoon_bias` / `evening_bias` / `late_night_bias`（至少 3 项非空，晚间/深夜建议首条写居家室内节律）；可选单行 `world_rhythm_constraints` JSON |
+| `## Appearance Tendencies` | 具体的日常穿搭与色系：`default_home_style`（四季通用或分层次的单一明确居家穿搭，避免单季薄夏装或“A或B”二选一写法）、`default_outing_style`、`default_exercise_style`，以及 `change_triggers`、`non_triggers`、`style_constraints`、`appearance_priority` |
 | `## Scene Anchors` | `plausible_locations`、`plausible_activities`、`rare_but_possible_scenes`、`implausible_or_rare_locations`、`implausible_or_rare_activities` |
 | `## Constraint Rules` | `- must:`、`- should:`、`- avoid:` 三个非空键值列表（禁止写成 `### must` 小标题），每条规则为 `>= 6` 字的实质约束 |
 

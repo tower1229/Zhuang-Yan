@@ -29,6 +29,7 @@ const BANNED_GENERIC_PATTERNS: readonly { label: string; regex: RegExp }[] = [
 const BANNED_MEMORY_LABELS = /\b(companion|friend|mentor|assistant)\b|陪伴关系|朋友关系|导师关系/i;
 const BANNED_MEMORY_REPLACEMENT_HISTORY = /旧人格|替换了旧|previous persona|replaced the old persona/i;
 const BANNED_SOUL_OPERATING_MANUAL = /你存在的意义是|你的任务是服务|作为\s*(?:AI|人工智能|助手)/i;
+const LEAKED_CONTROL_TOKEN_RE = /<ctrl\d+>|<\|[^|\r\n]{1,40}\|>/i;
 
 const CORE_TRUTHS_BEGIN = "<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:BEGIN -->";
 const CORE_TRUTHS_END = "<!-- PERSONA-SKILL:SOUL:CORE-TRUTHS:END -->";
@@ -339,6 +340,11 @@ export async function runPersonaQualityGate(params: {
   for (const rel of WORKSPACE_TARGET_PATHS) {
     if (typeof params.files[rel] !== "string" || params.files[rel].trim().length === 0) {
       errors.push(`Missing or empty required draft file: ${rel}`);
+      continue;
+    }
+    const leaked = params.files[rel].match(LEAKED_CONTROL_TOKEN_RE);
+    if (leaked) {
+      errors.push(`${rel} contains leaked model control token (${leaked[0]}). Remove raw control tokens before committing.`);
     }
   }
   if (errors.length > 0) {

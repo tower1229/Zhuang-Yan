@@ -50,10 +50,10 @@ async function seedManagedWorkspace(toolFactories, workspaceDir) {
   const res = await commit.execute("seed-1", {
     profile: files["persona/PERSONA_PROFILE.md"],
     projections: {
-      "SOUL.md": files["SOUL.md"],
-      "MEMORY.md": files["MEMORY.md"],
-      "IDENTITY.md": files["IDENTITY.md"],
-      "USER.md": files["USER.md"],
+      soul: files["SOUL.md"],
+      memory: files["MEMORY.md"],
+      identity: files["IDENTITY.md"],
+      user: files["USER.md"],
     },
   });
   assert.equal(res.details.ok, true, JSON.stringify(res.details));

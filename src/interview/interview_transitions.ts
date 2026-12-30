@@ -35,6 +35,7 @@ export type StepActionName = Exclude<(typeof INTERVIEW_ACTIONS)[number], "start"
 
 const JUMPABLE_STEPS = new Set<number>([2, 3, 5, 6, 7]);
 const PERSONA_NAME_FORBIDDEN_RE = /[\r\n\x00-\x1f<>#]|<!--|-->/u;
+const LEAKED_CONTROL_TOKEN_RE = /<ctrl\d+>|<\|[^|\r\n]{1,40}\|>/i;
 const SCALAR_FORBIDDEN_RE = /[\r\n\x00-\x1f]|<!--|-->/u;
 const NOTES_FORBIDDEN_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]|<!--|-->/u;
 const MAX_REJECTED_NAMES = 30;
@@ -113,14 +114,26 @@ export function mergeRejectedNames(existing: string[] | undefined, incoming: unk
 export function validateOptionalScalar(raw: unknown): { ok: true; value: string } | { ok: false } {
   if (typeof raw !== "string") return { ok: false };
   const trimmed = raw.trim();
-  if (trimmed.length > MAX_USER_SCALAR_LEN || SCALAR_FORBIDDEN_RE.test(trimmed)) return { ok: false };
+  if (
+    trimmed.length > MAX_USER_SCALAR_LEN ||
+    SCALAR_FORBIDDEN_RE.test(trimmed) ||
+    LEAKED_CONTROL_TOKEN_RE.test(trimmed)
+  ) {
+    return { ok: false };
+  }
   return { ok: true, value: trimmed };
 }
 
 export function validateOptionalNotes(raw: unknown): { ok: true; value: string } | { ok: false } {
   if (typeof raw !== "string") return { ok: false };
   const normalized = raw.replace(/\r\n/g, "\n").trim();
-  if (normalized.length > MAX_USER_NOTES_LEN || NOTES_FORBIDDEN_RE.test(normalized)) return { ok: false };
+  if (
+    normalized.length > MAX_USER_NOTES_LEN ||
+    NOTES_FORBIDDEN_RE.test(normalized) ||
+    LEAKED_CONTROL_TOKEN_RE.test(normalized)
+  ) {
+    return { ok: false };
+  }
   return { ok: true, value: normalized };
 }
 
@@ -221,6 +234,14 @@ function handleSupportMode(
         return fail(current, "Invalid support_field or support_value override alongside reuse_saved. Provide a valid field and enum value.");
       }
       Object.assign(reused, { [overrideField]: input.support_value });
+    }
+    const missing = nextMissingSupportField(reused);
+    if (!returnToPreview && missing !== null) {
+      const reusedCount = Object.keys(reused).length;
+      return save(
+        { ...current, support_reception_mode: reused, step: 6 },
+        `Reused ${reusedCount} saved support preference(s). Next missing preference: ${missing}.`,
+      );
     }
     return save(
       { ...current, support_reception_mode: reused, ...returnPatch, step: returnToPreview ? 8 : 7 },

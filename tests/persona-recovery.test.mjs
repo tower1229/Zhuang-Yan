@@ -441,7 +441,7 @@ test("commit rejects array-wrapped Markdown without coercion or side effects", a
   await completeInterview(app.tools);
   const input = commitInput(buildValidDraftFiles());
   input.profile = [input.profile];
-  input.projections["USER.md"] = [input.projections["USER.md"]];
+  input.projections.user = [input.projections.user];
   const result = await app.execute("persona_commit_initialization", input);
   assert.equal(result.code, "quality_gate_failed");
   assert.match(result.errors.join(" "), /PERSONA_PROFILE\.md/);

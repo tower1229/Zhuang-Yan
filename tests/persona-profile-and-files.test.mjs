@@ -378,6 +378,11 @@ test("R05 IDENTITY.md targeted patching strips legacy heading and blank line wit
   assert.match(patched, /^- Avatar: avatars\/custom\.png$/m);
   assert.match(patched, /^- \*\*Appearance:\*\* 黑色短发，常穿灰蓝风衣$/m);
   assert.match(patched, /^- City: 杭州$/m);
+
+  // Leading blank lines without legacy heading are also stripped on managed field patching
+  const withLeadingBlanks = "\n\n- Name: OldName\n- Avatar: avatars/custom.png\n";
+  const cleaned = patchIdentityManagedFields(withLeadingBlanks, { name: "Clara" });
+  assert.ok(cleaned.startsWith("- Name: Clara\n"), `Expected no leading blank lines, got:\n${cleaned}`);
 });
 
 test("R14 patchUserManagedFields custom section spacing/idempotency, 256 KiB cap, and inspectWorkspaceFiles policies", (t) => {
@@ -443,4 +448,31 @@ test("R17 patchUserManagedFields deduplicates inline vs multiline Notes in both 
   assert.equal((merged3.match(/偏好短句/g) ?? []).length, 1, merged3);
   assert.equal((merged3.match(/新增边界/g) ?? []).length, 1, merged3);
   assert.equal(patchUserManagedFields(merged3, draftMultiSame), merged3);
+});
+
+test("shared PERSONA_PROFILE.md golden conformance fixture parses bold keys, star bullets, inline arrays, YAML fences, and rhythm JSON", () => {
+  const golden = JSON.parse(
+    fs.readFileSync(new URL("./fixtures/persona-profile-golden.json", import.meta.url), "utf8"),
+  );
+  const parsed = parsePersonaProfileMarkdown(golden.markdown);
+  assert.deepEqual(parsed.parse_warnings, []);
+  const contract = buildPersonaContractFromProfile(parsed);
+  const exp = golden.expected;
+
+  assert.equal(contract.identity.home_city, exp.home_city);
+  assert.equal(contract.identity.home_city_id, exp.home_city_id);
+  assert.equal(contract.identity.home_timezone, exp.home_timezone);
+  assert.equal(contract.rich.display_name, exp.display_name);
+  assert.equal(contract.identity.occupation_style, exp.occupation_style);
+  assert.equal(contract.identity.base_environment, exp.base_environment);
+  assert.deepEqual(contract.identity.common_zones, exp.common_zones);
+  assert.equal(contract.soul.aesthetic_bias, exp.aesthetic_bias);
+  assert.equal(contract.soul.closeness_preference, exp.closeness_preference);
+  assert.deepEqual(contract.memory.long_term_habits, exp.long_term_habits);
+  assert.deepEqual(contract.rhythm.evening_bias, exp.evening_bias);
+  assert.deepEqual(contract.world_rhythm_constraints.sleep, exp.sleep_window);
+  assert.equal(contract.appearance.default_home_style, exp.default_home_style);
+  assert.equal(contract.appearance.default_outing_style, exp.default_outing_style);
+  assert.deepEqual(contract.appearance.style_constraints, exp.style_constraints);
+  assert.deepEqual(contract.scene.plausible_locations, exp.plausible_locations);
 });

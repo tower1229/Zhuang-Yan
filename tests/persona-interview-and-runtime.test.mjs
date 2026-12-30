@@ -290,10 +290,10 @@ test("before_prompt_build injects 6-domain evolution deltas and respects enableP
     await tools.find((t) => t.name === "persona_commit_initialization").execute("init", {
       profile: files["persona/PERSONA_PROFILE.md"],
       projections: {
-        "SOUL.md": files["SOUL.md"],
-        "MEMORY.md": files["MEMORY.md"],
-        "IDENTITY.md": files["IDENTITY.md"],
-        "USER.md": files["USER.md"],
+        soul: files["SOUL.md"],
+        memory: files["MEMORY.md"],
+        identity: files["IDENTITY.md"],
+        user: files["USER.md"],
       },
     });
 

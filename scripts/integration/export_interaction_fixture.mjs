@@ -22,7 +22,7 @@ const legacyDraft = commitInput(files);
 const menuDraft = (preferences) => {
   const next = structuredClone(draft);
   next.profile = next.profile.replace(/^- closeness_preference:.*$/m, "");
-  next.projections["USER.md"] = ["- Name:", "- What to call them:", "- Pronouns:", "- Timezone:",
+  next.projections.user = ["- Name:", "- What to call them:", "- Pronouns:", "- Timezone:",
     ...(Object.keys(preferences).length ? ["- Support reception mode:"] : []),
     ...Object.entries(preferences).map(([key, value]) => "  - " + key + ": " + value)].join("\n") + "\n";
   return next;

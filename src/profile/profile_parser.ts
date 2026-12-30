@@ -179,13 +179,13 @@ function parseStructuredSection(
 
     if (!line.trim()) continue;
 
-    if (collectingWorldRhythm && /^\s{2,}/.test(line) && !/^- /.test(line)) {
+    if (collectingWorldRhythm && /^\s{2,}/.test(line) && !/^\s*[-*]\s+/.test(line)) {
       worldRhythmLines.push(line.trim());
       continue;
     }
     collectingWorldRhythm = false;
 
-    const nestedListMatch = line.match(/^\s{2,}-\s+(.+)$/);
+    const nestedListMatch = line.match(/^\s{2,}[-*]\s+(.+)$/);
     if (pendingListKey && nestedListMatch) {
       const existing = entries[pendingListKey];
       const current = Array.isArray(existing) ? existing : [];
@@ -198,14 +198,14 @@ function parseStructuredSection(
       continue;
     }
 
-    const bulletMatch = line.match(/^- ([^:]+):\s*(.*)$/);
+    const bulletMatch = line.match(/^\s*[-*]\s+(?:\*{1,2})?([^:*]+?)(?:\*{1,2})?:\*{0,2}\s*(.*)$/);
     if (!bulletMatch) {
       warnings.push(`Ignored malformed line in section "${sectionName}": ${line.trim()}`);
       pendingListKey = null;
       continue;
     }
 
-    const key = normalizeEntryKey(bulletMatch[1]);
+    const key = normalizeEntryKey(bulletMatch[1].trim());
     const rawValue = bulletMatch[2];
     if (sectionName === "daily_rhythm_tendencies" && key === "world_rhythm_constraints") {
       if (rawValue.trim()) {

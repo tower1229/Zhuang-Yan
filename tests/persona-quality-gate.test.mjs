@@ -787,3 +787,62 @@ test("R19 deterministic quality gate rejects SOUL Origin italics, mechanical tag
   assert.equal(resDup.ok, false);
   assert.ok(resDup.errors.some((e) => /duplicates identical prose across fields/i.test(e)), JSON.stringify(resDup.errors));
 });
+
+test("quality gate rejects leaked model control tokens in all five files while allowing managed HTML comments", async () => {
+  const baseline = buildValidDraftFiles();
+  assert.equal((await runPersonaQualityGate({ files: baseline })).ok, true);
+
+  for (const target of ["persona/PERSONA_PROFILE.md", "SOUL.md", "MEMORY.md", "IDENTITY.md", "USER.md"]) {
+    for (const token of ["<ctrl46>", "<|eot_id|>"]) {
+      const polluted = buildValidDraftFiles();
+      polluted[target] = `${polluted[target].trimEnd()}\n${token}\n`;
+      const res = await runPersonaQualityGate({ files: polluted });
+      assert.equal(res.ok, false, `${target} with ${token} should fail`);
+      assert.ok(
+        res.errors.some((e) => e.includes(target) && /leaked model control token/i.test(e)),
+        JSON.stringify(res.errors),
+      );
+    }
+  }
+});
+
+test("quality gate normalizes equivalent primary_language and IDENTITY.md Language aliases while rejecting mismatched languages", async () => {
+  for (const [profileLang, identityLang] of [
+    ["zh-CN", "中文"],
+    ["zh_Hans", "zh"],
+    ["en-US", "English"],
+  ]) {
+    const files = buildValidDraftFiles();
+    files["persona/PERSONA_PROFILE.md"] = files["persona/PERSONA_PROFILE.md"].replace(
+      /^- primary_language:.*$/m,
+      `- primary_language: ${profileLang}`,
+    );
+    files["IDENTITY.md"] = files["IDENTITY.md"].replace(
+      /^- Language:.*$/m,
+      `- Language: ${identityLang}`,
+    );
+    const res = await runPersonaQualityGate({ files });
+    assert.equal(res.ok, true, `${profileLang} vs ${identityLang}: ${JSON.stringify(res.errors)}`);
+  }
+
+  for (const [profileLang, identityLang] of [
+    ["zh-CN", "English"],
+    ["中文", "ja-JP"],
+  ]) {
+    const files = buildValidDraftFiles();
+    files["persona/PERSONA_PROFILE.md"] = files["persona/PERSONA_PROFILE.md"].replace(
+      /^- primary_language:.*$/m,
+      `- primary_language: ${profileLang}`,
+    );
+    files["IDENTITY.md"] = files["IDENTITY.md"].replace(
+      /^- Language:.*$/m,
+      `- Language: ${identityLang}`,
+    );
+    const res = await runPersonaQualityGate({ files });
+    assert.equal(res.ok, false, `${profileLang} vs ${identityLang} should fail`);
+    assert.ok(
+      res.errors.some((e) => /IDENTITY\.md language does not match PERSONA_PROFILE\.md primary_language/.test(e)),
+      JSON.stringify(res.errors),
+    );
+  }
+});

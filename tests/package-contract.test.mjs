@@ -14,7 +14,7 @@ test("package.json and openclaw.plugin.json satisfy v2.0 OpenClaw >=2026.12.21 c
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "openclaw.plugin.json"), "utf8"));
 
   assert.equal(pkg.version, "2.0.0");
-  assert.equal(pkg.engines?.node, ">=24.0.0");
+  assert.equal(pkg.engines?.node, ">=24.22.1 <25 || >=26.12.1");
   assert.equal(pkg.peerDependencies?.openclaw, ">=2026.12.21");
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.deepEqual(pkg.openclaw?.extensions, ["./dist/index.js"]);

@@ -616,3 +616,128 @@ test("R25 set_user_facts reuse_existing cannot bypass consent gate or resurrect 
   assert.equal(revisited.state.user_facts.timezone, undefined);
   assert.equal(revisited.state.user_facts.notes, "仅更新备注");
 });
+
+test("R22 Step 6 partial saved_preferences reuse preserves saved dimensions and asks only missing ones", async (t) => {
+  const { boot, file, workspaceDir } = fixture(t);
+  writeFileSync(
+    file("USER.md"),
+    [
+      "- Name: 小明",
+      "- What to call them: 明",
+      "- Pronouns: 他",
+      "- Timezone: Asia/Shanghai",
+      "- Support reception mode:",
+      "  - expressiveness: medium",
+      "  - closeness_preference: respectful",
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const app = boot();
+  const adv = (args) => app.execute("persona_interview_advance", args);
+
+  await adv({ action: "start", mode: "rebuild" });
+  await adv({ action: "confirm_overwrite", confirmed: true });
+  await adv({ action: "set_human_mbti", human_mbti: "INTJ" });
+  await adv({ action: "set_gender", gender: "Female" });
+  await adv({ action: "set_name", persona_name: "林清禾" });
+  const atStep6 = await adv({ action: "set_age", persona_age: 27 });
+  assert.equal(atStep6.ok, true);
+  assert.equal(atStep6.state.step, 6);
+
+  const injection = buildActiveInterviewInjection(atStep6.state, resolvePluginRootDir(), workspaceDir);
+  assert.match(injection, /2\/5/);
+  assert.match(injection, /reuse_saved: true/);
+  assert.match(injection, /expressiveness=medium/);
+  assert.match(injection, /closeness_preference=respectful/);
+
+  const reused = await adv({ action: "set_support_mode", reuse_saved: true });
+  assert.equal(reused.ok, true, JSON.stringify(reused));
+  assert.equal(reused.state.step, 6);
+  assert.deepEqual(reused.state.support_reception_mode, {
+    expressiveness: "medium",
+    closeness_preference: "respectful",
+  });
+
+  const sPacing = await adv({ action: "set_support_mode", support_field: "pacing", support_value: "medium" });
+  assert.equal(sPacing.ok, true);
+  assert.equal(sPacing.state.step, 6);
+  const sTol = await adv({ action: "set_support_mode", support_field: "emotional_intensity_tolerance", support_value: "high" });
+  assert.equal(sTol.ok, true);
+  assert.equal(sTol.state.step, 6);
+  const sDistress = await adv({ action: "set_support_mode", support_field: "first_need_when_distressed", support_value: "emotion_first" });
+  assert.equal(sDistress.ok, true);
+  assert.equal(sDistress.state.step, 7);
+  assert.deepEqual(reused.state.support_reception_mode, {
+    expressiveness: "medium",
+    closeness_preference: "respectful",
+  });
+  assert.deepEqual(sDistress.state.support_reception_mode, {
+    expressiveness: "medium",
+    closeness_preference: "respectful",
+    pacing: "medium",
+    emotional_intensity_tolerance: "high",
+    first_need_when_distressed: "emotion_first",
+  });
+});
+
+test("R23 user_facts rejects leaked model control tokens in scalar fields and notes", async (t) => {
+  const { boot } = fixture(t);
+  const app = boot();
+  const adv = (args) => app.execute("persona_interview_advance", args);
+
+  await adv({ action: "start", mode: "init" });
+  await adv({ action: "set_human_mbti", human_mbti: "INTJ" });
+  await adv({ action: "set_gender", gender: "Female" });
+  await adv({ action: "set_name", persona_name: "Iris" });
+  await adv({ action: "set_age", persona_age: 27 });
+  await adv({ action: "set_support_mode", skip_remaining: true });
+
+  const badScalar = await adv({ action: "set_user_facts", user_facts: { name: "Alex<ctrl46>", pronouns_asked: true } });
+  assert.equal(badScalar.ok, false);
+  assert.match(badScalar.message, /control (?:token|characters)/i);
+
+  const badNotes = await adv({ action: "set_user_facts", user_facts: { notes: "备注<|eot_id|>", pronouns_asked: true } });
+  assert.equal(badNotes.ok, false);
+  assert.match(badNotes.message, /control (?:token|characters)/i);
+});
+
+test("interview_active protocol field reflects explicit active/inactive transitions across interview lifecycle", async (t) => {
+  const { boot } = fixture(t);
+  const app = boot();
+  const adv = (args) => app.execute("persona_interview_advance", args);
+
+  // Not ready preflight -> inactive
+  assert.equal((await adv({ action: "preflight", draft: {} })).interview_active, false);
+
+  // Start with invalid city_pool -> inactive
+  assert.equal((await adv({ action: "start", mode: "init", city_pool: "ZZ" })).interview_active, false);
+
+  // Active interview steps -> active
+  const started = await adv({ action: "start", mode: "init" });
+  assert.equal(started.interview_active, true);
+  const stepped = await adv({ action: "set_human_mbti", human_mbti: "INTJ" });
+  assert.equal(stepped.interview_active, true);
+
+  // Cancel -> inactive
+  const cancelled = await adv({ action: "cancel" });
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.interview_active, false);
+
+  // Commit without active interview -> inactive
+  const premature = await app.execute("persona_commit_initialization", commitInput(buildValidDraftFiles()));
+  assert.equal(premature.code, "interview_not_ready");
+  assert.equal(premature.interview_active, false);
+
+  // Full interview + preflight + failed commit (stays active) + valid commit (becomes inactive)
+  const state = await completeInterview(app.tools);
+  const badCommit = await app.execute("persona_commit_initialization", commitInput(buildValidDraftFiles()));
+  assert.equal(badCommit.ok, false);
+  assert.equal(badCommit.interview_active, true);
+  const draft = withSample(buildValidDraftFiles({ closenessPreference: "respectful" }), state);
+  const preflight = await adv({ action: "preflight", draft: commitInput(draft) });
+  assert.equal(preflight.ok, true, JSON.stringify(preflight));
+  assert.equal(preflight.interview_active, true);
+  const committed = await app.execute("persona_commit_initialization", commitInput(draft));
+  assert.equal(committed.ok, true, JSON.stringify(committed));
+  assert.equal(committed.interview_active, false);
+});
