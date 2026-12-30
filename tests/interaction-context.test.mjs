@@ -338,6 +338,33 @@ test("J09 paired device fallback is opt-in, limited to the exact main webchat an
   assert.equal(read.mock.callCount(), 2);
 });
 
+test("a slash-command interview marks only the matching run, including after restart", async (t) => {
+  const { boot, ctx } = fixture(t);
+  const key = Symbol.for("openclaw.ecosystem.persona-interview-runs.v1");
+  const input = { currentUserMessage: "你在干嘛？" };
+  const first = boot();
+  await first.command({ ...ctx, args: "init" });
+  const resumed = boot();
+  const prompt = resumed.hooks.get("before_prompt_build");
+  const run = { ...ctx, runId: crypto.randomUUID() };
+  const other = { ...ctx, runId: crypto.randomUUID(), sessionKey: "agent:main:other" };
+  const answer = await prompt(input, run);
+  assert.match(answer.prependSystemContext, /PERSONA_INTERVIEW_V2/);
+  assert.match(answer.prependSystemContext, /current interview step only/);
+  assert.match(answer.prependSystemContext, /never counts as a choice or consent/);
+  assert.ok(globalThis[key].has(run.runId));
+  await prompt(input, other);
+  assert.equal(globalThis[key].has(other.runId), false);
+  assert.equal(globalThis[key].has(run.runId), true);
+  await resumed.hooks.get("agent_end")({ runId: run.runId }, ctx);
+  assert.equal(globalThis[key].has(run.runId), false);
+  const silent = boot({ api: { pluginConfig: { enablePromptInjection: false } } });
+  assert.equal(await silent.hooks.get("before_prompt_build")(input, run), undefined);
+  assert.equal(globalThis[key].has(run.runId), true);
+  await silent.hooks.get("agent_end")({}, run);
+  assert.equal(globalThis[key].has(run.runId), false);
+});
+
 test("J05/J13 active interview and pending projection take priority over private chat", async (t) => {
   const { app, owner, prompt, workspaceDir } = await managed(t);
   const read = t.mock.method(workspaceFiles, "readWorkspaceUser");

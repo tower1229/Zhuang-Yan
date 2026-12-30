@@ -60,6 +60,8 @@ openclaw plugins list
 
 Her 的主动问候默认关闭。启用并通过接收者、同意和时间检查后，Her 只读取外显、亲近和情绪上限。偏好不会授权联系。第三方应用也可以只实现自己需要的字段，参见 [Interaction Preferences v1](docs/protocols/interaction-preferences/v1/README.md)。
 
+使用 `/persona init` 后，在访谈完成或取消前，庄颜会向同进程的新版 Her 标记正在访谈的轮次。Her 暂停该轮的当下场景补全和后台提取。标记不含访谈答案，其他会话仍可正常使用。访谈指引要求助手被问到“在干嘛”时说明当前步骤，暂缓拍照。闲聊不等于同意重写档案。
+
 ## 继续阅读
 
 - [指定城市、接管旧档案、恢复中断的写入](docs/release-and-install.md)

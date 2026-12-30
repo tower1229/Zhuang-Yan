@@ -60,6 +60,8 @@ Zhuang-Yan works independently. When [Her](https://github.com/tower1229/Her) is 
 
 Proactive greetings in Her start disabled. Once enabled, greetings must pass recipient, consent and timing checks. Her reads only expression, closeness and intensity. Preferences never authorize contact. Other applications can independently implement any subset of [Interaction Preferences v1](docs/protocols/interaction-preferences/v1/README.md).
 
+For interviews started by `/persona init`, the updated plugins share an in-process marker for the current run. Her skips scene generation and extraction for interview turns. Other sessions are unaffected. No interview answers are shared. Interview guidance asks the assistant to describe the current step when asked what it is doing and defer photos until the interview ends. Small talk never grants overwrite consent.
+
 ## Next steps
 
 - [Select a city, adopt a profile or resume an interrupted interview](docs/release-and-install.md)

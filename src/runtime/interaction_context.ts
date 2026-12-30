@@ -86,10 +86,6 @@ export function registerInteractionContext(api: OpenClawPluginApi, ownerDeviceId
       turns.delete(ctx.runId);
     }
   });
-  api.on("agent_end", (event, ctx) => {
-    const id = event.runId || ctx.runId;
-    if (id) turns.delete(id);
-  });
 
   function clear(ctx: PromptContext) {
     const turn = ctx.runId && turns.get(ctx.runId);
@@ -126,5 +122,5 @@ export function registerInteractionContext(api: OpenClawPluginApi, ownerDeviceId
       clear(ctx);
     }
   }
-  return { prepare, clear, observeRequester, requestHook };
+  return { prepare, clear, observeRequester, requestHook, end: (id: string) => turns.delete(id) };
 }

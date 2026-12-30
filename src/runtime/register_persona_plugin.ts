@@ -35,6 +35,22 @@ import { registerInteractionContext, TURN_BOUNDARY } from "./interaction_context
 import { resolveAgentId, resolveWorkspaceDir } from "./workspace_resolver";
 
 const APPROVAL_TIMEOUT_MS = 120_000;
+// Slash commands do not produce an agent tool result. Signal only the current
+// host run to co-installed plugins, never the interview or the session key.
+const INTERVIEW_RUNS = Symbol.for("openclaw.ecosystem.persona-interview-runs.v1");
+
+function markInterviewRun(id: string | undefined, active: boolean) {
+  if (!id) return;
+  const host = globalThis as Record<symbol, unknown>;
+  if (active && host[INTERVIEW_RUNS] === undefined) host[INTERVIEW_RUNS] = new Set<string>();
+  const runs = host[INTERVIEW_RUNS];
+  if (!(runs instanceof Set)) return;
+  runs.delete(id);
+  if (active) runs.add(id);
+  // Limit abandoned entries if the host omitted agent_end.
+  if (runs.size > 256) runs.delete(runs.values().next().value);
+}
+
 const CRITICAL_WRITE_TOOL_NAMES = new Set<string>([
   "persona_commit_initialization",
   "persona_rebuild_managed_profile",
@@ -209,10 +225,14 @@ export function registerPersonaV2Plugin(
   // 6. Interviews take priority over the managed chat context.
   const interaction = runtimeCfg.enablePromptInjection && runtimeCfg.enableInteractionPreferences
     ? registerInteractionContext(api, runtimeCfg.ownerDeviceId) : undefined;
+  api.on("agent_end", (event, ctx) => {
+    const id = event.runId || ctx.runId;
+    if (id) interaction?.end(id);
+    markInterviewRun(id, false);
+  });
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
-      if (!runtimeCfg.enablePromptInjection) return undefined;
       interaction?.clear(ctx);
       try {
         const workspaceDir = resolveWorkspaceDir(api, ctx);
@@ -220,10 +240,15 @@ export function registerPersonaV2Plugin(
         const sessionKey = ctx?.sessionKey || `agent:${agentId}:main`;
 
         const interview = await interviewManager.getState(sessionKey);
-        if (interview?.active && !interview.workspace_key && !interview.interview_id) {
+        const legacy = interview?.active && !interview.workspace_key && !interview.interview_id;
+        const bound = interview?.active && interview.workspace_key === stateStore.scopeKey(workspaceDir, agentId);
+        if (legacy || bound) ctx?.hookInvocation?.assertActive();
+        markInterviewRun(ctx?.runId, Boolean(legacy || bound));
+        if (!runtimeCfg.enablePromptInjection) return undefined;
+        if (legacy) {
           return { prependSystemContext: LEGACY_INTERVIEW_MESSAGE };
         }
-        if (interview?.active && interview.workspace_key === stateStore.scopeKey(workspaceDir, agentId)) {
+        if (bound) {
           return {
             prependSystemContext: interviewManager.buildActiveInterviewInjection(
               interview,
@@ -278,7 +303,8 @@ export function registerPersonaV2Plugin(
         return undefined;
       }
     },
-    { priority: 0 },
+    // Publish before normal-priority scene observation in either load order.
+    { priority: 1 },
   );
 
   // 7. Register the 5 Persona lifecycle tools

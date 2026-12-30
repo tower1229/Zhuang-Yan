@@ -183,7 +183,12 @@ export function buildActiveInterviewInjection(
 ): string {
   const en = state.interview_language === "en";
   const lang = en ? "English" : "Chinese (中文)";
-  const header = `[PERSONA_INTERVIEW_V2 mode=${state.mode} step=${state.step} language=${lang}]`;
+  const header = [
+    `[PERSONA_INTERVIEW_V2 mode=${state.mode} step=${state.step} language=${lang}]`,
+    "During the interview, answer questions about what you are doing with the current interview step only. " +
+      "Do not narrate a life scene, claim a location or outfit, or take a photo. If asked for one, offer to resume after completing or cancelling the interview. " +
+      "An unrelated question never counts as a choice or consent.",
+  ].join("\n");
 
   if (state.step === 0) {
     const targets = state.existing_targets.join(", ");
