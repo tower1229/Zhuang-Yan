@@ -15,12 +15,30 @@ export interface WorkspaceFile {
   identity?: string;
 }
 
+function sameDirectoryPath(requested: string, physical: string) {
+  if (process.platform !== "win32") return requested === physical;
+
+  // Windows expands short names in realpath. A junction can lead to the
+  // same leaf, so check each differing ancestor without following links.
+  while (requested.toLowerCase() !== physical.toLowerCase()) {
+    const parent = path.dirname(requested);
+    const realParent = path.dirname(physical);
+    if (parent === requested || realParent === physical) return false;
+    const entry = fs.lstatSync(requested, { bigint: true });
+    const target = fs.lstatSync(physical, { bigint: true });
+    if (!entry.isDirectory() || !target.isDirectory() || entry.ino === 0n ||
+        entry.dev !== target.dev || entry.ino !== target.ino) return false;
+    requested = parent;
+    physical = realParent;
+  }
+  return true;
+}
+
 export function canonicalDirectory(dir: string) {
   if (!path.isAbsolute(dir) || !fs.lstatSync(dir).isDirectory()) throw new Error("Unverified workspace");
-  const real = fs.realpathSync.native(dir);
-  const normalize = (p: string) => process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
-  if (normalize(real) !== normalize(dir)) throw new Error("Workspace link");
-  return normalize(real);
+  const real = path.resolve(fs.realpathSync.native(dir));
+  if (!sameDirectoryPath(path.resolve(dir), real)) throw new Error("Workspace link");
+  return process.platform === "win32" ? real.toLowerCase() : real;
 }
 
 function checkedPath(dir: string, name: WorkspaceTarget, create = false) {

@@ -2,6 +2,7 @@
 
 ## [4.0.5] - Unreleased
 
+- Accept Windows short workspace paths when the directory and its ancestors match their expanded file identities. Reject linked parents and unrelated directories.
 - Let the current owner ask for exact lines from a pending character. The interview tool reads character material on demand and leaves private file previews, owner answers and adoption state separate.
 - Label first-time and rebuild comparisons explicitly. Use the same review status in the draft and the file comparison.
 

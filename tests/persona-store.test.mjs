@@ -79,12 +79,31 @@ test("an uncertain successful CAS is recognized by exact value, an unrelated wri
 test("alias and agent routing stay separate, including native Windows case", t => {
   const { workspaceDir, file } = fixture(t);
   const normal = workspace(workspaceDir, "test");
+  assert.deepEqual(normal, workspace(fs.realpathSync.native(workspaceDir), "test"));
   assert.equal(workspace(file("."), "test").key, normal.key);
   assert.notEqual(workspace(workspaceDir, "other").key, normal.key);
   assert.throws(() => workspace(workspaceDir, " "));
   assert.throws(() => workspace("relative", "main"));
   assert.equal(buildWorkspaceScopeKey(workspaceDir.toUpperCase(), "test", "win32"),
     buildWorkspaceScopeKey(workspaceDir, "test", "win32"));
+});
+
+test("a linked parent is rejected even when the final directory has the same file identity", t => {
+  const { file } = fixture(t);
+  fs.mkdirSync(file("physical/child"), { recursive: true });
+  fs.symlinkSync(file("physical"), file("link"), "junction");
+  const linked = file("link/child");
+  assert.equal(fs.realpathSync.native(linked), fs.realpathSync.native(file("physical/child")));
+  assert.throws(() => workspace(file("link"), "main"), /Unverified workspace/);
+  assert.throws(() => workspace(linked, "main"), /Workspace link/);
+});
+
+test("a different physical directory cannot stand in for the requested workspace", t => {
+  const first = fixture(t);
+  const second = fixture(t);
+  const other = fs.realpathSync.native(second.workspaceDir);
+  t.mock.method(fs.realpathSync, "native", () => other);
+  assert.throws(() => workspace(first.workspaceDir, "main"), /Workspace link/);
 });
 
 test("overlapping plugin lifetimes serialize work in the same directory, a retired queued writer fails", async t => {
