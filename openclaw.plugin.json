@@ -1,8 +1,8 @@
 {
   "id": "persona-plugin",
   "name": "Zhuang-Yan Persona Plugin",
-  "version": "2.0.0",
-  "description": "OpenClaw >=2026.12.21 persona lifecycle plugin owning initialization, rebuild, structured PersonaContractV1 state (openKeyedStoreV2), controlled evolution RPCs, and deterministic quality gates.",
+  "version": "4.0.5",
+  "description": "Private OpenClaw persona interviews, user-reviewed drafts, and agent-led evolution.",
   "categories": [
     "memory"
   ],
@@ -18,7 +18,8 @@
       "persona_lifecycle_doctor",
       "persona_interview_advance",
       "persona_commit_initialization",
-      "persona_rebuild_managed_profile"
+      "persona_rebuild_managed_profile",
+      "persona_apply_change"
     ]
   },
   "activation": {
@@ -31,7 +32,7 @@
       "enablePromptInjection": {
         "type": "boolean",
         "default": true,
-        "description": "Enable interview guidance, evolution deltas and private interaction preferences."
+        "description": "Enable verified private change summaries and interaction preferences."
       },
       "enableInteractionPreferences": {
         "type": "boolean",
@@ -46,7 +47,7 @@
       },
       "enableLlmQualityReview": {
         "type": "boolean",
-        "default": false,
+        "default": true,
         "description": "Whether initialization/rebuild quality gates optionally invoke api.runtime.llm.complete with useUtilityModel: true and reasoning: off."
       },
       "llmReviewTimeoutMs": {
@@ -58,11 +59,67 @@
       },
       "receiptTtlMs": {
         "type": "integer",
-        "default": 300000,
         "minimum": 5000,
         "maximum": 3600000,
-        "description": "TTL in milliseconds for one-shot persona.effect.prepare receipts."
+        "description": "Deprecated. Accepted only during migration and ignored."
+      },
+      "llmSynthesisTimeoutMs": {
+        "type": "integer",
+        "minimum": 5000,
+        "maximum": 180000,
+        "default": 120000,
+        "description": "Total generation and review deadline in milliseconds."
       }
+    }
+  },
+  "toolMetadata": {
+    "persona_lifecycle_status": {
+      "profiles": [
+        "coding",
+        "full"
+      ],
+      "replaySafe": true,
+      "sideEffecting": false
+    },
+    "persona_lifecycle_doctor": {
+      "profiles": [
+        "coding",
+        "full"
+      ],
+      "replaySafe": true,
+      "sideEffecting": false
+    },
+    "persona_interview_advance": {
+      "profiles": [
+        "coding",
+        "full"
+      ],
+      "sideEffecting": true,
+      "replaySafe": false
+    },
+    "persona_commit_initialization": {
+      "profiles": [
+        "coding",
+        "full"
+      ],
+      "sideEffecting": true,
+      "replaySafe": false
+    },
+    "persona_rebuild_managed_profile": {
+      "profiles": [
+        "coding",
+        "full"
+      ],
+      "sideEffecting": true,
+      "replaySafe": false
+    },
+    "persona_apply_change": {
+      "profiles": [
+        "coding",
+        "full"
+      ],
+      "sideEffecting": true,
+      "replaySafe": false
     }
   }
 }

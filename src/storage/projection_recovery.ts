@@ -1,53 +1,47 @@
-import type { StoredPersonaRecordV2, WorkspaceTarget } from "../types/persona_contract";
+import { LEGACY_TARGETS, type StoredPersonaRecordV2, type WorkspaceTarget } from "../types/persona_contract";
 
-/** Records created before per-file recovery can still have an outstanding relocation. */
-export function pendingLocation(record: StoredPersonaRecordV2) {
-  const projection = record.projection_recovery;
-  if (projection.pending_location) return projection.pending_location;
-  const last = record.last_evolutions.relocation;
-  if (last?.patch.type === "relocation" && last.revision > projection.identity_synced_revision) {
-    return last.patch;
-  }
-  return undefined;
+export function hasPending(record?: StoredPersonaRecordV2) {
+  if (!record) return false;
+  const p = record.projection_recovery;
+  const relocation = record.last_evolutions.relocation;
+  return !!(record.pending_initialization || p.plan || p.pending_location || p.pending_profile ||
+    (record.managed && p.profile_synced_revision < record.revision) ||
+    (relocation && relocation.revision > p.identity_synced_revision));
 }
 
-export type ProjectionOutcome = { synced: WorkspaceTarget } | { error: string; target?: WorkspaceTarget };
+/** Old ordinary projections had no per-file digests. Require one reviewed replacement plan. */
+export function legacyTargets(record: StoredPersonaRecordV2): WorkspaceTarget[] {
+  if (record.projection_recovery.plan || !record.managed) return [];
+  const prior = record.pending_initialization;
+  if (prior) {
+    if (!prior.interview?.id || !prior.interview.session_key || !["init", "rebuild"].includes(prior.mode) ||
+        !/^[a-f0-9]{64}$/.test(prior.draft_digest) || !Array.isArray(prior.remaining)) return [];
+    let position = -1;
+    for (const name of prior.remaining) {
+      const index = LEGACY_TARGETS.indexOf(name);
+      if (index <= position) return [];
+      position = index;
+    }
+    return prior.remaining;
+  }
+  const p = record.projection_recovery;
+  const targets: ("persona/PERSONA_PROFILE.md" | "IDENTITY.md")[] = [];
+  if (p.pending_profile || p.profile_synced_revision < record.revision) targets.push("persona/PERSONA_PROFILE.md");
+  if (p.pending_location || (record.last_evolutions.relocation?.revision ?? 0) > p.identity_synced_revision) {
+    targets.push("IDENTITY.md");
+  }
+  return targets;
+}
 
-export function checkpointProjection(
-  current: StoredPersonaRecordV2 | undefined,
-  revision: number,
-  outcome: ProjectionOutcome,
-  now: number,
-): StoredPersonaRecordV2 {
-  if (!current || current.revision !== revision) {
-    throw new Error("Persona revision changed during projection");
-  }
-  const next = structuredClone(current);
-  const recovery = next.projection_recovery;
-  if ("error" in outcome) {
-    recovery.last_projection_error = outcome.error;
-    if (outcome.target === "persona/PERSONA_PROFILE.md") recovery.pending_profile = true;
-  } else {
-    const target = outcome.synced;
-    if (target === "persona/PERSONA_PROFILE.md") {
-      recovery.profile_synced_revision = next.revision;
-      delete recovery.pending_profile;
-    }
-    if (target === "IDENTITY.md") {
-      recovery.identity_synced_revision = next.revision;
-      delete recovery.pending_location;
-    }
-    const plan = next.pending_initialization;
-    if (plan) {
-      plan.remaining = plan.remaining.filter((name) => name !== target);
-      if (target === "USER.md") plan.user_text = "";
-      if (!plan.remaining.length) delete next.pending_initialization;
-    }
-    recovery.last_synced_at = new Date(now).toISOString();
-    if (!next.pending_initialization && !pendingLocation(next) && !recovery.pending_profile &&
-        recovery.profile_synced_revision === next.revision) {
-      delete recovery.last_projection_error;
-    }
-  }
-  return next;
+/** A renewed approval may only narrow the remaining v2 effects. */
+export function legacySelection(record: StoredPersonaRecordV2, keepSoul: boolean) {
+  const names = legacyTargets(record);
+  const targets = names.filter(name => name !== "MEMORY.md" && name !== "USER.md")
+    .filter(name => !keepSoul || name !== "SOUL.md");
+  const receipt = record.projection_recovery.last_receipt;
+  const keptBefore = receipt?.kind === "v2" && receipt.id === record.pending_initialization?.draft_digest
+    ? receipt.retained ?? [] : [];
+  const retained = [...keptBefore, ...names.filter(name =>
+    name === "MEMORY.md" || name === "USER.md" || (name === "SOUL.md" && keepSoul))];
+  return { targets, retained };
 }

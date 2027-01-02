@@ -1,19 +1,16 @@
 export const PERSONA_PLUGIN_ID = "persona-plugin";
 export const PERSONA_PLUGIN_NAME = "Zhuang-Yan Persona Plugin";
-export const PERSONA_PLUGIN_VERSION = "2.0.0";
+export const PERSONA_PLUGIN_VERSION = "4.0.5";
 export const PERSONA_PLUGIN_DESCRIPTION =
-  "OpenClaw >=2026.12.21 persona lifecycle plugin owning initialization, rebuild, structured PersonaContractV1 state (openKeyedStoreV2), controlled evolution RPCs, and deterministic quality gates.";
+  "Private persona interviews, user-reviewed drafts, and agent-led evolution.";
 
 export const PERSONA_LIFECYCLE_NAMESPACE = "persona-lifecycle-v2";
-export const PERSONA_AFTER_TOOL_CALL_PROTOCOL = "after_tool_call_v2" as const;
-export const PERSONA_LIFECYCLE_EVENT_PROTOCOL = "persona_lifecycle_v2" as const;
 export const PERSONA_INTERVIEW_NAMESPACE = "persona-interview-v2";
 export const PERSONA_SESSION_EXTENSION_NAMESPACE = "persona_interview";
 
 export const PERSONA_CONTRACT_SCHEMA_VERSION = "1.0" as const;
-export const PERSONA_PROTOCOL_VERSION = "2" as const;
+export const PERSONA_PROTOCOL_VERSION = "3" as const;
 export const PERSONA_PATCH_VERSION = "1" as const;
-export const DEFAULT_RECEIPT_TTL_MS = 300_000;
 export const DEFAULT_LLM_REVIEW_TIMEOUT_MS = 15_000;
 
 export const ALLOWED_PATCH_TYPES = [
@@ -41,8 +38,8 @@ export interface PersonaPluginRuntimeConfig {
   enableInteractionPreferences: boolean;
   ownerDeviceId: string;
   enableLlmQualityReview: boolean;
+  llmSynthesisTimeoutMs: number;
   llmReviewTimeoutMs: number;
-  receiptTtlMs: number;
 }
 
 const ALLOWED_CONFIG_KEYS = new Set<string>([
@@ -51,6 +48,7 @@ const ALLOWED_CONFIG_KEYS = new Set<string>([
   "ownerDeviceId",
   "enableLlmQualityReview",
   "llmReviewTimeoutMs",
+  "llmSynthesisTimeoutMs",
   "receiptTtlMs",
 ]);
 
@@ -108,22 +106,16 @@ export function resolvePersonaPluginConfig(
     ),
     enableLlmQualityReview: readBool(
       rawConfig?.enableLlmQualityReview,
-      false,
+      true,
       "enableLlmQualityReview",
     ),
+    llmSynthesisTimeoutMs: readBoundedInt(rawConfig?.llmSynthesisTimeoutMs, 120_000, 5_000, 180_000, "llmSynthesisTimeoutMs"),
     llmReviewTimeoutMs: readBoundedInt(
       rawConfig?.llmReviewTimeoutMs,
       DEFAULT_LLM_REVIEW_TIMEOUT_MS,
       1_000,
       60_000,
       "llmReviewTimeoutMs",
-    ),
-    receiptTtlMs: readBoundedInt(
-      rawConfig?.receiptTtlMs,
-      DEFAULT_RECEIPT_TTL_MS,
-      5_000,
-      3_600_000,
-      "receiptTtlMs",
     ),
   };
 }

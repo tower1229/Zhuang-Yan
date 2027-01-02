@@ -1,6 +1,5 @@
 import {
   ALLOWED_PATCH_TYPES,
-  PERSONA_AFTER_TOOL_CALL_PROTOCOL,
   PERSONA_PATCH_VERSION,
   PERSONA_PROTOCOL_VERSION,
   RHYTHM_ACTIVITY_KEYS,
@@ -13,8 +12,8 @@ export function getPersonaCapabilities(): PersonaCapabilities {
     patch_version: PERSONA_PATCH_VERSION,
     allowed_change_types: ALLOWED_PATCH_TYPES,
     rhythm_activity_keys: RHYTHM_ACTIVITY_KEYS,
-    transport: "gateway_rpc",
-    transports: ["after_tool_call", "gateway_rpc"],
-    after_tool_call_protocol: PERSONA_AFTER_TOOL_CALL_PROTOCOL,
+    transport: "agent_tool",
+    transports: ["agent_tool"],
+    status_transport: "gateway_rpc",
   };
 }

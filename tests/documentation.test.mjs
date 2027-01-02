@@ -11,7 +11,7 @@ const protocol = "docs/protocols/interaction-preferences/v1/";
 
 test("the v1 snapshot digest is frozen and Step 6 documents all five canonical support fields", () => {
   const digest = createHash("sha256").update(read(protocol + "SHA256SUMS.txt")).digest("hex");
-  assert.equal(digest, "26448f91a8626630bb8d8483c1ab759a873edbfe4d773ce85eea4593318bf4a7");
+  assert.equal(digest, "15b57c0a07f0fc2c614fe68a4b69aa8d934d10e0a5f42f69971e05355f916261");
   const { properties } = JSON.parse(read(protocol + "schema.json"));
   const { version, ...fields } = properties;
   assert.equal(version.const, 1);
@@ -49,21 +49,24 @@ function draftExample() {
     "IDENTITY.md": one("- Name:", "- Creature:"),
     "USER.md": one("- Name:", "- Support reception mode:"),
     "SOUL.md": one("# SOUL.md", "## Base Directives"),
-    "MEMORY.md": one("<!-- PERSONA-SKILL:MEMORY:BEGIN -->", "## 4. Stable Shared Context"),
   };
 }
 
-test("the five documented files pass the real draft gate and project only the legacy preference", async () => {
-  const { runPersonaQualityGate } = require("../dist/src/quality/quality_gate.js");
+test("four documented outputs agree with the real target set and keep preferences in USER", () => {
+  const { WORKSPACE_TARGET_PATHS } = require("../dist/src/types/persona_contract.js");
+  const { extractIdentityFields } = require("../dist/src/profile/identity_card.js");
+  const { inspectUser } = require("../dist/src/profile/user_file.js");
   const files = draftExample();
+  assert.deepEqual(Object.keys(files).sort(), [...WORKSPACE_TARGET_PATHS].sort());
+  assert.equal(Object.keys(extractIdentityFields(files["IDENTITY.md"])).length, 11);
   assert.ok(files["USER.md"].includes(read(protocol + "examples/complete.md")));
-  const result = await runPersonaQualityGate({ files });
-  assert.deepEqual(result.errors, []);
-  assert.equal(result.ok, true);
-  assert.equal(result.contract.soul.closeness_preference, "reserved");
-  for (const key of Object.keys(SUPPORT_MODE_VALUES)) {
-    if (key !== "closeness_preference") assert.equal(Object.hasOwn(result.contract.soul, key), false);
+  const { fields } = inspectUser(files["USER.md"]);
+  for (const key of SUPPORT_MODE_ORDER) {
+    assert.equal(typeof fields[key], "string");
+    assert.ok(!files["persona/PERSONA_PROFILE.md"].includes(key));
+    assert.ok(!files["SOUL.md"].includes(key));
   }
+  assert.ok(!read("references/runtime-context/template-pack.md").includes("PERSONA-SKILL:MEMORY"));
 });
 
 test("the published profile round-trips through the draft validator and managed export", () => {

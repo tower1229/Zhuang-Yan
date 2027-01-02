@@ -1,304 +1,356 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
+import Ajv from "ajv";
+import { drawSample } from "../dist/src/sampling/persona_sample.js";
+import { lockedIdentity } from "../dist/src/interview/drafting.js";
+import { patchIdentityManagedFields } from "../dist/src/profile/identity_card.js";
+import { hash, maxBytes } from "../dist/src/profile/workspace_files.js";
+import { PROFILE } from "../dist/src/profile/workspace_draft.js";
 import { fixture } from "./helpers/runtime-fixture.mjs";
-import { commitInput, completeInterview, withSample } from "./helpers/interview.mjs";
-import { buildValidDraftFiles } from "./helpers/persona-draft-fixture.mjs";
+import { answers, candidate } from "./helpers/candidate.mjs";
 
-test("Step 8 delivers the actual templates in-turn and limits reference reads to bundled assets", async (t) => {
-  const { boot, workspaceDir, ctx } = fixture(t);
+const tool = "persona_interview_advance";
+const commit = "persona_commit_initialization";
+
+test("preflight is private, existing content is preserved until the user decides how it should change", async t => {
+  const { boot, file } = fixture(t);
   const app = boot();
-  const advance = (args) => app.execute("persona_interview_advance", args);
-  const read = (reference, page) => advance({ action: "read_reference", reference, page });
-  assert.equal((await read("soul_template")).code, "interview_not_ready");
-  assert.equal((await read("initialization_flow")).code, "interview_not_ready");
-  await advance({ action: "start" });
-  assert.match((await read("initialization_flow")).text, /Step 1/);
-  assert.equal((await read("drafting_spec")).code, "interview_not_ready");
-  const responses = t.mock.method(app.tools.find((tool) => tool.name === "persona_interview_advance"), "execute");
-  await completeInterview(app.tools, { start: false });
-  const last = await responses.mock.calls.at(-1).result;
-  const { drafting } = last.details;
-  assert.deepEqual(drafting.sample, last.details.state.sample);
-  assert.match(drafting.memory_contract.join("\n"), /## 4\. Stable Shared Context/);
-  assert.match(drafting.user, /- Timezone: *\n|- Timezone: *$/);
-  assert.match(drafting.user, /- first_need_when_distressed: emotion_first/);
-  assert.equal(drafting.interaction_guidance.length, 5);
-  const injected = await app.hooks.get("before_prompt_build")({ prompt: "continue" }, ctx);
-  assert.match(injected.prependSystemContext, /persona_commit_initialization/);
-  assert.match(injected.prependSystemContext, /5-Stage Derivation Pipeline/);
-  assert.doesNotMatch(injected.prependSystemContext, /\$\{persona_origin_paragraph\}/);
-  assert.doesNotMatch(injected.prependSystemContext, /PERSONA_INTERACTION_V1/);
-  assert.match(drafting.submit.join("\n"), /profile, projections/);
-  assert.match(drafting.submit.join("\n"), /persona_commit_initialization/);
-  assert.ok((await read("soul_template")).text.startsWith(drafting.soul_template));
-  assert.match(drafting.memory_contract.join("\n"), /Never claim blanket user authorization/);
-  for (const ref of ["human_mbti", "persona_mbti"]) {
-    assert.ok((await read(ref)).text.includes(last.details.state[ref]));
+  for (const name of ["MEMORY.md", "SOUL.md", "USER.md", "IDENTITY.md"]) fs.writeFileSync(file(name), "PRIVATE_" + name);
+  const start = await app.cmd("init");
+  assert.match(start, /主会话.*后台.*访谈/);
+  assert.doesNotMatch(start, /PRIVATE_|closeness_preference|human_mbti/);
+  await app.interview({ start: false });
+  const conflict = await app.advance({ action: "draft" });
+  assert.equal(conflict.file, "SOUL.md");
+  assert.doesNotMatch(JSON.stringify(conflict), /PRIVATE_/);
+  for (const action of ["read_reference", "preflight", "regenerate_draft", "confirm_preview"]) {
+    assert.equal((await app.advance({ action, confirmed: true, reference: "soul_template" })).ok, false);
   }
-  for (const [ref, path] of [["drafting_spec", "protocols/drafting-spec"], ["template_pack", "runtime-context/template-pack"]]) {
-    const first = await read(ref);
-    let whole = first.text;
-    for (let i = 2; i <= first.pages; i++) whole += (await read(ref, i)).text;
-    assert.equal(whole, fs.readFileSync(new URL("../references/" + path + ".md", import.meta.url), "utf8"));
-    assert.equal((await read(ref, first.pages + 1)).code, "invalid_page");
-  }
-  for (const key of ["../USER.md", "__proto__", "constructor", null]) {
-    assert.equal((await read(key)).code, "invalid_reference");
-  }
-  const other = app.factory({ ...ctx, workspaceDir: workspaceDir + "-other" });
-  const foreign = other.find((tool) => tool.name === "persona_interview_advance");
-  assert.equal((await foreign.execute("ref", { action: "read_reference", reference: "soul_template" })).details.ok, false);
+  assert.equal((await app.execute(commit, { profile: "raw", projections: {} })).ok, false);
+  assert.equal(app.calls.length, 0);
+  assert.equal(await app.record(), undefined);
+  const shown = await app.advance({ action: "keep_soul", target: "SOUL.md" });
+  assert.match(shown.sourceReply.text, /保留现有 SOUL/);
+  assert.equal((await app.adopt(shown.sourceReply.text)).synchronized, true);
+  assert.equal(fs.readFileSync(file("SOUL.md"), "utf8"), "PRIVATE_SOUL.md");
+  assert.equal(fs.readFileSync(file("MEMORY.md"), "utf8"), "PRIVATE_MEMORY.md");
+  assert.doesNotMatch(JSON.stringify(app.calls), /PRIVATE_/);
 });
 
-test("preflight and direct write hooks reject bad drafts without approval, only the final draft prompts", async (t) => {
-  const { boot, ctx, workspaceDir, stores, file } = fixture(t);
-  const app = boot();
-  const hook = app.hooks.get("before_tool_call");
-  const toolName = "persona_rebuild_managed_profile";
-  const check = (draft) => app.execute("persona_interview_advance", { action: "preflight", draft });
-  const original = buildValidDraftFiles();
-  fs.writeFileSync(file("SOUL.md"), "old");
-  assert.equal((await check(commitInput(original))).code, "interview_not_ready");
-  const files = withSample(original, await completeInterview(app.tools, { mode: "rebuild" }));
-  const draft = commitInput(files);
-  const before = await stores.interviewStore.entries();
-  for (const [target, text, error] of [
-    ["SOUL.md", "bad template", /Base Directives/],
-    ["USER.md", files["USER.md"].replace("- Timezone:", "- Timezone: Asia/Shanghai"), /Timezone conflicts/],
-    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "closeness_preference: reserved"), /closeness_preference conflicts/],
-    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "closeness_preference: reserved\n  - closeness_preference: respectful"), /duplicate_field/],
-    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "version: 2\n  - closeness_preference: respectful"), /invalid_version/],
-    ["USER.md", files["USER.md"].replace("  - closeness_preference: respectful\n", ""), /closeness_preference conflicts/],
-    ["USER.md", files["USER.md"].replace("closeness_preference: respectful", "CLOSENESS_PREFERENCE: RESPECTFUL"), /noncanonical/],
-  ]) {
-    const params = commitInput({ ...files, [target]: text });
-    const result = await check(params);
-    assert.equal(result.code, "quality_gate_failed");
-    assert.match(result.errors.join(), error);
-    const rejected = await hook({ toolName, params }, ctx);
-    assert.equal(rejected.block, true);
-    assert.equal(rejected.requireApproval, undefined);
-    assert.match(rejected.blockReason, error);
-  }
-  fs.writeFileSync(file("SOUL.md"), files["SOUL.md"]);
-  assert.match((await check(draft)).errors.join(), /freshness audit/);
-  fs.writeFileSync(file("SOUL.md"), "old");
-  assert.deepEqual(await check(draft), { ok: true, warnings: [], preflight: true, written: false, interview_active: true });
-  assert.deepEqual(await stores.interviewStore.entries(), before);
-  assert.deepEqual(await stores.lifecycleStore.entries(), []);
-  const ask = () => hook({ toolName, params: draft }, ctx);
-  const other = boot();
-  const results = await Promise.all([ask(), other.hooks.get("before_tool_call")({ toolName, params: draft }, ctx)]);
-  assert.equal(results.filter((x) => x.block).length, 1);
-  const approvals = results.filter((x) => x.requireApproval);
-  assert.equal(approvals.length, 1);
-  assert.equal(approvals[0].requireApproval.severity, "critical");
-  await approvals[0].requireApproval.onResolution("allow-once");
-  fs.writeFileSync(file("USER.md"), "appeared during approval");
-  assert.equal((await app.submit(files, true)).code, "overwrite_confirmation_required");
-  assert.equal((await ask()).block, true);
-  assert.equal(await app.lifecycleService.getRecord(workspaceDir), undefined);
-  assert.equal(fs.readFileSync(file("SOUL.md"), "utf8"), "old");
-});
-
-test("aborted, denied and expired approvals close without losing answers or poisoning a subsequent request", async (t) => {
-  const { boot, ctx, workspaceDir } = fixture(t);
-  const app = boot();
-  const stateAtDraw = await completeInterview(app.tools);
-  const ask = () => app.hooks.get("before_tool_call")({
-    toolName: "persona_commit_initialization", params: commitInput(withSample(buildValidDraftFiles(), stateAtDraw)),
-  }, ctx);
-  const first = (await ask()).requireApproval;
-  assert.equal((await app.cmd("status")).active_interview.approval, "pending");
-  await first.onResolution("cancelled");
-  const loaded = boot();
-  assert.equal((await loaded.cmd("status")).active_interview.approval, "cancelled");
-  assert.equal((await loaded.cmd("doctor")).approval, "cancelled");
-  const prompt = await loaded.hooks.get("before_prompt_build")({ prompt: "进度" }, ctx);
-  assert.match(prompt.prependSystemContext, /cancelled.*closed/);
-  for (const decision of ["deny", "timeout"]) {
-    const next = (await ask()).requireApproval;
-    await first.onResolution("allow-once");
-    assert.equal((await app.cmd("status")).active_interview.approval, "pending");
-    await next.onResolution(decision);
-    assert.equal((await app.cmd("status")).active_interview.approval, decision);
-  }
-  const last = (await ask()).requireApproval;
-  await app.execute("persona_interview_advance", { action: "start" });
-  await last.onResolution("cancelled");
-  assert.equal((await app.cmd("status")).active_interview.approval, null);
-  assert.deepEqual(fs.readdirSync(workspaceDir), []);
-});
-
-test("legacy interview needs explicit rebinding and fresh consent, keeps answers across hot replacement", async (t) => {
-  const { boot, ctx, stores, file } = fixture(t);
-  const app = boot();
-  const state = await completeInterview(app.tools);
-  delete state.workspace_key;
-  delete state.interview_id;
-  state.step = 6;
-  delete state.support_reception_mode.first_need_when_distressed;
-  await stores.interviewStore.register("interview:" + ctx.sessionKey, state);
-  fs.writeFileSync(file("USER.md"), "old");
-  const loaded = boot();
-  const advance = (args) => loaded.execute("persona_interview_advance", args);
-  for (const action of ["status", "start", "confirm_overwrite"]) {
-    const result = await advance({ action, confirmed: true, restart: true });
-    assert.equal(result.ok, false);
-    assert.match(result.message, /persona resume/);
-    assert.equal(result.state, undefined);
-  }
-  assert.equal((await loaded.cmd("resume")).code, "overwrite_confirmation_required");
-  assert.deepEqual(await stores.interviewStore.lookup("interview:" + ctx.sessionKey), state);
-  assert.deepEqual(await loaded.cmd("resume --confirm-overwrite"), { ok: true, mode: "rebuild", step: 6 });
-  const resumed = (await advance({ action: "status" })).state;
-  assert.ok(resumed.workspace_key && resumed.interview_id);
-  assert.equal(resumed.persona_name, "Iris");
-  assert.equal((await advance({
-    action: "set_support_mode", support_field: "first_need_when_distressed", support_value: "mixed",
-  })).state.step, 7);
-  assert.equal((await loaded.cmd("resume --confirm-overwrite")).ok, false);
-});
-
-test("a lost resolution callback expires, a late callback cannot recreate a finished interview", async (t) => {
-  const { boot, ctx, stores } = fixture(t);
-  const app = boot();
-  const stateAtDraw = await completeInterview(app.tools);
-  const ask = () => app.hooks.get("before_tool_call")({
-    toolName: "persona_commit_initialization", params: commitInput(withSample(buildValidDraftFiles(), stateAtDraw)),
-  }, ctx);
-  const first = (await ask()).requireApproval;
-  const key = "interview:" + ctx.sessionKey;
-  const state = await stores.interviewStore.lookup(key);
-  state.approval.expires_at = Date.now() - 1;
-  await stores.interviewStore.register(key, state);
-  assert.equal((await app.cmd("status")).active_interview.approval, "timeout");
-  const retry = (await ask()).requireApproval;
-  await retry.onResolution("allow-once");
-  assert.equal((await app.submit()).ok, true);
-  await first.onResolution("cancelled");
-  assert.equal(await stores.interviewStore.lookup(key), undefined);
-});
-
-test("preflight never calls optional model review and fails closed on unavailable storage", async (t) => {
-  const { boot, ctx, stores } = fixture(t);
-  const complete = t.mock.fn(async () => ({ text: '{"pass":false,"issues":["revision needed"]}' }));
-  const app = boot({ api: { pluginConfig: { enableLlmQualityReview: true }, runtime: { llm: { complete } } } });
-  const stateAtDraw = await completeInterview(app.tools);
-  const draft = commitInput(withSample(buildValidDraftFiles(), stateAtDraw));
-  const attempt = { toolName: "persona_commit_initialization", params: draft };
-  assert.equal((await app.execute("persona_interview_advance", { action: "preflight", draft })).ok, true);
-  const request = await app.hooks.get("before_tool_call")(attempt, ctx);
-  assert.equal(complete.mock.callCount(), 0);
-  await request.requireApproval.onResolution("allow-once");
-  assert.equal((await app.submit()).code, "quality_gate_failed");
-  assert.equal(complete.mock.callCount(), 1);
-  t.mock.method(stores.interviewStore, "observe", async () => { throw new Error("unavailable"); });
-  const result = await app.hooks.get("before_tool_call")(attempt, ctx);
-  assert.equal(result.block, true);
-  assert.equal(result.requireApproval, undefined);
-});
-
-const PYTHON_KEYWORDS = new Set([
-  "False", "None", "True", "and", "as", "assert", "async", "await", "break",
-  "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
-  "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
-  "or", "pass", "raise", "return", "try", "while", "with", "yield",
-]);
-
-function collectPropertyKeys(schema, trail = "$", out = []) {
-  if (!schema || typeof schema !== "object") return out;
-  if (schema.properties && typeof schema.properties === "object") {
-    for (const [key, child] of Object.entries(schema.properties)) {
-      out.push({ key, path: `${trail}.${key}` });
-      collectPropertyKeys(child, `${trail}.${key}`, out);
+test("each tool schema is closed. Adoption never takes a token, body or approval", t => {
+  const app = fixture(t).boot();
+  const ajv = new Ajv();
+  for (const { name, parameters } of app.tools) {
+    assert.equal(parameters.type, "object");
+    assert.equal(parameters.additionalProperties, false);
+    const validate = ajv.compile(parameters);
+    if ([commit, "persona_rebuild_managed_profile"].includes(name)) {
+      assert.equal(validate({}), true);
+      for (const bad of [{ draft_id: "id" }, { approved: true }, { profile: "raw" }]) assert.equal(validate(bad), false);
     }
+    if (name === "persona_apply_change") assert.deepEqual(parameters.required, ["expected_revision", "patch"]);
   }
-  if (schema.items) collectPropertyKeys(schema.items, `${trail}[]`, out);
-  for (const composite of ["anyOf", "oneOf", "allOf"]) {
-    if (Array.isArray(schema[composite])) {
-      schema[composite].forEach((child, index) => collectPropertyKeys(child, `${trail}.${composite}[${index}]`, out));
+});
+
+for (const [init, title] of [["init --city CN/Wuxi", /人格草稿/], ["init --en --city CN/Wuxi", /Persona draft/]]) {
+  test(`final answer shows the draft in the interview language for ${init}`, async t => {
+    const app = fixture(t).boot();
+    await app.interview({ init, steps: answers.slice(0, -1) });
+    assert.equal(app.calls.length, 0);
+    const result = await app.advance(answers.at(-1));
+    assert.match(result.sourceReply.text, title);
+    const item = await app.review();
+    assert.equal(item.shown, result.sourceReply.text);
+    assert.equal(item.draft.id, (await app.session()).draft.id);
+    assert.equal(app.calls.length, 2);
+    for (const stale of ["preview", "approve " + item.draft.id, "generate " + item.draft.id, "allow-once"]) {
+      const reply = await app.send(stale);
+      assert.equal(reply.continueAgent, undefined);
+      assert.doesNotMatch(reply.text, /\/persona (generate|approve)/);
     }
-  }
-  return out;
+    assert.equal(await app.record(), undefined);
+    assert.equal((await app.apply(item)).revision, 1);
+  });
 }
 
-test("all registered persona tool schemas use identifier-safe keys and reject dotted or dot-split projections", async (t) => {
-  const { boot } = fixture(t);
+test("WebChat retains every diff page with complete Unicode text, backup matches the selected file", async t => {
+  const { boot, file } = fixture(t);
+  const existing = "旧资料\n" + "🧵".repeat(13_000) + "\nEnd of the original text.";
+  fs.writeFileSync(file("SOUL.md"), existing);
   const app = boot();
-  const checkedTools = new Set();
-  for (const tool of app.tools) {
-    checkedTools.add(tool.name);
-    const entries = collectPropertyKeys(tool.parameters, tool.name);
-    if (["persona_interview_advance", "persona_commit_initialization", "persona_rebuild_managed_profile"].includes(tool.name)) {
-      assert.ok(entries.length > 0, `${tool.name} should declare parameter properties`);
-    }
-    for (const { key, path } of entries) {
-      assert.match(key, /^[a-z][a-z0-9_]*$/, `Unsafe tool schema key ${path}`);
-      assert.equal(PYTHON_KEYWORDS.has(key), false, `Python keyword in tool schema ${path}`);
-    }
+  await app.interview({ init: "init --en --city CN/Wuxi" });
+  assert.equal(app.calls.length, 0);
+  await app.advance({ action: "replace", target: "SOUL.md" });
+  const item = await app.review();
+  const pieces = [];
+  let total = 1;
+  for (let i = 1; i <= total; i++) {
+    const page = i === 1 ? item.text : await app.cmd("diff " + i);
+    assert.ok(page.length <= 8000 && page.isWellFormed());
+    const start = page.lastIndexOf("\n");
+    const marker = page.slice(start + 1);
+    assert.ok(marker.includes("/persona diff "));
+    total = Number(marker.split(" ")[0].split("/")[1]);
+    assert.ok(Number.isSafeInteger(total) && total >= i && total < 20);
+    pieces.push(page.slice(0, start));
   }
-  for (const requiredTool of ["persona_interview_advance", "persona_commit_initialization", "persona_rebuild_managed_profile"]) {
-    assert.ok(checkedTools.has(requiredTool), `Missing expected tool ${requiredTool}`);
-  }
-
-  const state = await completeInterview(app.tools);
-  const files = withSample(buildValidDraftFiles(), state);
-  const validDraft = commitInput(files);
-  assert.equal((await app.execute("persona_interview_advance", { action: "preflight", draft: validDraft })).ok, true);
-
-  const dotted = {
-    profile: files["persona/PERSONA_PROFILE.md"],
-    projections: {
-      "SOUL.md": files["SOUL.md"],
-      "MEMORY.md": files["MEMORY.md"],
-      "IDENTITY.md": files["IDENTITY.md"],
-      "USER.md": files["USER.md"],
-    },
-  };
-  const dottedRes = await app.execute("persona_interview_advance", { action: "preflight", draft: dotted });
-  assert.equal(dottedRes.ok, false);
-  assert.equal(dottedRes.code, "quality_gate_failed");
-
-  const split = {
-    profile: files["persona/PERSONA_PROFILE.md"],
-    projections: {
-      SOUL: { md: files["SOUL.md"] },
-      MEMORY: { md: files["MEMORY.md"] },
-      IDENTITY: { md: files["IDENTITY.md"] },
-      USER: { md: files["USER.md"] },
-    },
-  };
-  const splitRes = await app.execute("persona_interview_advance", { action: "preflight", draft: split });
-  assert.equal(splitRes.ok, false);
-  assert.equal(splitRes.code, "quality_gate_failed");
+  assert.ok(total > 1);
+  const { difference } = await import("../dist/src/runtime/persona_doctor.js");
+  assert.equal(pieces.join(""), difference(app.scope.ws.dir, item.draft));
+  assert.ok(pieces.join("").includes(existing));
+  assert.equal((await app.advance({ action: "diff", page: total + 1 })).ok, false);
+  assert.equal(await app.record(), undefined);
+  assert.equal(app.calls.length, 2);
+  assert.equal((await app.apply(item)).revision, 1);
+  assert.equal(fs.readFileSync(file("persona/.backup-SOUL.md-" + hash(existing)), "utf8"), existing);
 });
 
-test("Step 8 directives carry complete PERSONA_PROFILE contract, motif placement, banned labels, and direct commit rules", async (t) => {
-  const { boot, ctx } = fixture(t);
-  const app = boot();
-  const state = await completeInterview(app.tools);
-  const injected = await app.hooks.get("before_prompt_build")({ prompt: "确认" }, ctx);
-  const text = injected.prependSystemContext;
-
-  assert.match(text, /# PERSONA_PROFILE/);
-  assert.match(text, /persona_id/);
-  assert.match(text, /primary_language \(use "中文", matching IDENTITY\.md Language\)/);
-  assert.match(text, /Language: 中文 \(matching PERSONA_PROFILE\.md primary_language\)/);
-  assert.match(text, /world_rhythm_constraints/);
-  assert.match(text, /base_environment \(describe the stable physical space.*without hardcoding a single time-of-day cue/);
-  assert.match(text, /default_home_style \(a single coherent, all-season or layered everyday homewear outfit; NEVER bare summer-only/);
-  assert.match(text, /occupation_style/);
-  assert.match(text, /aesthetic_bias/);
-  assert.match(text, /plausible_activities/);
-  assert.match(text, /companion, friend, mentor, assistant/);
-  assert.match(text, /projections: \{ soul, memory, identity, user \}/);
-  assert.match(text, /read_reference/);
-  assert.match(text, /Never invoke via exec\/scripts, never write workspace files directly/);
-  assert.doesNotMatch(text, /\$\{persona_origin_paragraph\}/);
-  assert.doesNotMatch(text, /PERSONA_INTERACTION_V1/);
-  if (state.sample?.occupation) {
-    assert.ok(text.includes(state.sample.occupation), "Step 8 directives should embed locked sample occupation");
+test("discovery hides known unsupported tools and execution requires the live original scope", async t => {
+  const app = fixture(t).boot();
+  assert.equal(app.factory({}).length, 6);
+  for (const change of [
+    { senderIsOwner: false }, { sessionKey: "agent:main:group:other" }, { workspaceDir: path.dirname(app.scope.ws.dir) },
+    { messageChannel: "telegram" }, { backgroundRun: true }, { inputProvenance: { kind: "inter_session" } },
+    { sandboxed: true }, { memoryAudience: { kind: "conversation" } }, { memoryFlush: true },
+    { deliveryContext: { channel: "other" } }, { deliveryContext: { threadId: 0 } },
+    { deliveryContext: { to: "somebody-else" } }, { deliveryContext: { accountId: "other" } },
+    { deliveryContext: { deliveryIntent: { id: "out", kind: "outbound_queue" } } },
+  ]) assert.equal(app.factory({ ...app.invocation, ...change }).length, 0, JSON.stringify(change));
+  await app.interview({ steps: answers.slice(0, -1) });
+  for (const context of [{ requesterSenderId: "other" }, { sessionId: "sibling" }, { inputProvenance: undefined },
+    { agentId: undefined }, { runId: "" }, { assertInvocationCurrent: undefined }, { assertInvocationCurrent() { throw Error(); } }]) {
+    assert.equal((await app.execute(tool, answers.at(-1), { context })).ok, false);
   }
+  assert.equal(app.calls.length, 0);
+  assert.equal((await app.execute(tool, answers.at(-1), { context: {
+    assertInputCommitAllowed() { throw new Error("Not an attachment operation"); },
+  } })).ok, true);
+  assert.equal(app.calls.length, 2);
+  assert.equal(await app.record(), undefined);
+});
+
+test("an aborted display, a quoted tool result or replayed input cannot adopt a private draft", async t => {
+  const app = fixture(t).boot();
+  const context = await app.ownerTurn();
+  await app.interview({ steps: answers.slice(0, -1) });
+  const shown = (await app.execute(tool, answers.at(-1), { context })).sourceReply.text;
+  for (const extra of [{ message: { role: "user" } }, { message: { role: "toolResult" } },
+    { message: { stopReason: "aborted" } }, { message: { stopReason: "error" } }, { repeat: true }]) {
+    const next = await app.ownerTurn(shown, extra);
+    assert.equal((await app.execute(commit, {}, { context: next })).code, "show_current_draft");
+  }
+  assert.equal(await app.record(), undefined);
+  const next = await app.ownerTurn(shown);
+  assert.equal((await app.execute("persona_rebuild_managed_profile", {}, { context: next })).ok, false);
+  assert.equal((await app.execute(commit, {}, { context: next })).revision, 1);
+  assert.equal((await app.execute(commit, {}, { context: next, id: "retry" })).revision, 1);
+  assert.equal((await app.record()).revision, 1);
+  assert.equal(app.calls.length, 2);
+});
+
+test("cancelling during rebuild preserves the original persona across restart", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  await app.initialize();
+  const paths = [PROFILE, "SOUL.md", "IDENTITY.md", "USER.md"];
+  const read = () => paths.map(p => fs.readFileSync(file(p)));
+  const before = read();
+  await app.interview({ init: "init --rebuild --en" });
+  const item = await app.review();
+  assert.deepEqual(read(), before);
+  await app.advance({ action: "cancel" });
+  app.dispose();
+  const other = boot();
+  for (const runtime of [app, other]) assert.equal((await runtime.apply(item)).ok, false);
+  assert.deepEqual(read(), before);
+  assert.equal((await other.record()).revision, 1);
+  assert.equal(other.calls.length, 0);
+});
+
+test("known impossible writes do not trigger a creative request. A repaired destination works without a restart", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  fs.writeFileSync(file("USER.md"), "测".repeat(90_000));
+  await app.interview();
+  assert.equal(app.calls.length, 0);
+  assert.equal((await app.advance({ action: "candidate" })).ok, false);
+  fs.writeFileSync(file("USER.md"), "- Notes: retained");
+  await app.generate();
+  assert.equal((await app.submit()).synchronized, true);
+  assert.equal(app.calls.length, 2);
+});
+
+test("stale managed fields block adoption, explicit replacement and independent edits survive", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  const card = file("IDENTITY.md");
+  fs.writeFileSync(card, "- Name: OLD\n- Custom: ORIGINAL\n");
+  await app.interview();
+  assert.equal(app.calls.length, 0);
+  const replace = () => app.advance({ action: "replace", target: "IDENTITY.md" });
+  const first = (await replace()).sourceReply.text;
+  const manual = "- Name: MANUAL\n- Custom: NEW\n";
+  fs.writeFileSync(card, manual);
+  assert.equal((await app.adopt(first)).code, "workspace_changed");
+  assert.equal(await app.record(), undefined);
+  assert.equal(fs.existsSync(file("SOUL.md")), false);
+  const second = (await replace()).sourceReply.text;
+  const withExtra = manual + "- Extension: LATER\n";
+  fs.writeFileSync(card, withExtra);
+  assert.equal((await app.adopt(second)).synchronized, true);
+  assert.match(fs.readFileSync(card, "utf8"), /- Custom: NEW\n- Extension: LATER/);
+  assert.equal(fs.readFileSync(file("persona/.backup-IDENTITY.md-" + hash(withExtra)), "utf8"), withExtra);
+  assert.equal(app.calls.length, 2);
+});
+
+test("identity projection checks every generated field before a paid request", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  await app.interview({ steps: answers.slice(0, -1) });
+  fs.writeFileSync(file("IDENTITY.md"), "- Name: Alice <!-- private -->");
+  assert.equal((await app.advance(answers.at(-1))).code, "identity_projection_blocked");
+  const state = await app.session();
+  const locked = patchIdentityManagedFields("", lockedIdentity({ ...state, sample: drawSample(state) }));
+  const roomForLockedOnly = locked + "x".repeat(maxBytes("IDENTITY.md") - Buffer.byteLength(locked) - 1);
+  for (const content of [roomForLockedOnly, "- Vibe: ? <!-- retain -->", "- Creature: Old <!-- retain -->", "- Emoji: ! <!-- retain -->"]) {
+    fs.writeFileSync(file("IDENTITY.md"), content);
+    const response = await app.advance({ action: "draft" });
+    assert.equal(response.code, "identity_projection_blocked");
+    assert.equal(fs.readFileSync(file("IDENTITY.md"), "utf8"), content);
+  }
+  assert.equal(app.calls.length, 0);
+  fs.writeFileSync(file("IDENTITY.md"), "<!-- private -->\n- Name: Alice\n");
+  const shown = await app.advance({ action: "replace", target: "IDENTITY.md" });
+  assert.equal((await app.adopt(shown.sourceReply.text)).revision, 1);
+  assert.match(fs.readFileSync(file("IDENTITY.md"), "utf8"), /<!-- private -->\n- Name: Maya/);
+  assert.equal(app.calls.length, 2);
+});
+
+test("stock host SOUL can be initialized, one edited line prevents automatic replacement", async t => {
+  const stock = fs.readFileSync(new URL("../node_modules/openclaw/docs/reference/templates/SOUL.md", import.meta.url), "utf8")
+    .split(/\r?\n---\r?\n/).at(-1).trim().replaceAll("\n", "\r\n") + "\r\n";
+  const { boot, file } = fixture(t);
+  const app = boot();
+  fs.writeFileSync(file("SOUL.md"), stock + "User addition");
+  await app.interview();
+  assert.equal(app.calls.length, 0);
+  fs.writeFileSync(file("SOUL.md"), stock);
+  await app.generate();
+  assert.equal((await app.submit()).revision, 1);
+  assert.equal(fs.readFileSync(file("persona/.backup-SOUL.md-" + hash(stock)), "utf8"), stock);
+});
+
+for (const [target, content] of [[PROFILE, "Unmanaged"], ["SOUL.md", "Human edits"], ["IDENTITY.md", "- Name: Alice\n"]]) {
+  test(`a new ${target} during generation stays untouched and the creative response is reusable`, async t => {
+    const { boot, file } = fixture(t);
+    const app = boot({ complete: p => {
+      if (!p.useUtilityModel) {
+        fs.mkdirSync(path.dirname(file(target)), { recursive: true });
+        fs.writeFileSync(file(target), content);
+      }
+      return { text: JSON.stringify(p.useUtilityModel ? { pass: true, issues: [] } : candidate()) };
+    } });
+    await app.interview();
+    assert.equal(await app.record(), undefined);
+    assert.equal((await app.session()).draft, undefined);
+    assert.equal(fs.readFileSync(file(target), "utf8"), content);
+    const choice = await app.advance({ action: "replace", target: target === PROFILE ? "PROFILE" : target });
+    assert.ok(choice.sourceReply?.text);
+    assert.equal((await app.adopt(choice.sourceReply.text)).revision, 1);
+    assert.equal(app.calls.length, 2);
+  });
+}
+
+test("a known missing conversation reader prevents synthesis without blocking read-only drafts or direct evolution", async t => {
+  const { boot } = fixture(t);
+  const hooks = { allowConversationAccess: false };
+  const app = boot({ api: { config: { plugins: { entries: { "persona-plugin": { hooks } } } } } });
+  const offered = () => app.factory(app.invocation).map(tool => tool.name);
+  assert.ok(!offered().includes(commit) && !offered().includes("persona_rebuild_managed_profile"));
+  assert.ok(offered().includes("persona_apply_change") && offered().includes("persona_lifecycle_status"));
+  await app.interview({ steps: answers.slice(0, -1) });
+  assert.equal((await app.advance(answers.at(-1))).code, "draft_review_unavailable");
+  assert.equal(app.calls.length, 0);
+  assert.equal((await app.session()).step, 8);
+  hooks.allowConversationAccess = true;
+  const item = await app.generate();
+  hooks.allowConversationAccess = false;
+  const retained = await app.review();
+  assert.equal(retained.shown, item.sourceReply.text);
+  assert.equal((await app.apply(retained)).code, "not_available");
+  assert.equal((await app.advance({ action: "regenerate" })).code, "draft_review_unavailable");
+  assert.equal(await app.record(), undefined);
+  hooks.allowConversationAccess = true;
+  assert.equal((await app.apply(retained)).revision, 1);
+  assert.equal(app.calls.length, 2);
+  hooks.allowConversationAccess = false;
+  const changed = await app.execute("persona_apply_change", {
+    expected_revision: 1, patch: { type: "career_change", occupation_style: "漆器修复师" },
+  });
+  assert.equal(changed.revision, 2);
+});
+
+test("a reader lost after tool discovery leaves the answers intact and does not start a paid operation", async t => {
+  const app = fixture(t).boot();
+  await app.interview({ steps: answers.slice(0, -1) });
+  const reader = app.api.runtime.subagent;
+  app.api.runtime.subagent = undefined;
+  assert.equal((await app.advance(answers.at(-1))).code, "draft_review_unavailable");
+  assert.equal(app.calls.length, 0);
+  app.api.runtime.subagent = reader;
+  await app.generate();
+  const preview = await app.review();
+  const staleTool = app.factory(app.invocation).find(item => item.name === commit);
+  app.api.runtime.subagent = undefined;
+  assert.equal((await staleTool.execute("late", {})).details.code, "draft_review_unavailable");
+  assert.equal(await app.record(), undefined);
+  app.api.runtime.subagent = reader;
+  assert.equal((await app.apply(preview)).revision, 1);
+  assert.equal(app.calls.length, 2);
+});
+
+test("explicit global and per-agent restrictions defer generation and never prevent inspecting existing work", async t => {
+  const { boot, workspaceDir } = fixture(t);
+  const main = { workspace: workspaceDir };
+  const config = { agents: { entries: { main, other: { tools: { deny: ["*"] } } } } };
+  const app = boot({ api: { config } });
+  await app.interview({ steps: answers.slice(0, -1) });
+  config.tools = { deny: [commit] };
+  assert.equal((await app.advance(answers.at(-1))).code, "write_unavailable");
+  const generate = () => app.advance({ action: "draft" });
+  for (const tools of [{ deny: ["group:plugins"] }, { deny: ["persona-plugin"] }, { allow: ["read", tool] },
+    { profile: "minimal" }, { profile: "messaging", alsoAllow: [tool] }]) {
+    config.tools = tools;
+    assert.equal((await generate()).code, "write_unavailable");
+  }
+  config.tools = { profile: "minimal", allow: ["read", "persona-plugin"] };
+  main.tools = { profile: "coding", deny: ["PERSONA_COMMIT_*"] };
+  assert.equal((await generate()).code, "write_unavailable");
+  assert.equal(app.calls.length, 0);
+  main.tools = { profile: "coding" };
+  assert.ok((await generate()).sourceReply.text);
+  config.tools = { deny: [commit] };
+  const item = await app.review();
+  assert.ok(item.shown.includes("Maya"));
+  assert.ok(item.text.includes("USER.md"));
+  assert.equal((await app.apply(item)).code, "write_unavailable");
+  config.tools = { profile: "full" };
+  assert.equal((await app.apply(item)).revision, 1);
+  main.tools = { deny: ["persona_rebuild_managed_profile"] };
+  await app.interview({ init: "init --rebuild --city CN/Wuxi" });
+  assert.equal((await generate()).code, "write_unavailable");
+  assert.equal(app.calls.length, 2);
+});
+
+test("timeout changes preserve a reviewed candidate across reload", async t => {
+  const { boot } = fixture(t);
+  const app = boot();
+  await app.interview();
+  const item = await app.review();
+  app.dispose();
+  const restored = boot({ api: { pluginConfig: { llmSynthesisTimeoutMs: 110000, llmReviewTimeoutMs: 26000 } } });
+  assert.equal((await restored.apply(item)).synchronized, true);
+  assert.equal(restored.calls.length, 0);
 });

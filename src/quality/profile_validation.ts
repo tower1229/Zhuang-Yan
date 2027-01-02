@@ -9,112 +9,20 @@ import {
 import { bindHome, invalidHome } from "../contracts/home";
 import type { HomeLocation, PersonaContractV1 } from "../types/persona_contract";
 
-const BARE_AGE_RE = /^\d{1,3}\s*(?:岁|years?\s*old|yo)?$/iu;
-const MIN_CONSTRAINT_RULE_CHARS = 6;
-
 function checkDraftFields(contract: PersonaContractV1, errors: string[]) {
-  if (!contract.identity.home_city) errors.push("PERSONA_PROFILE.md Meta missing home_city");
-  if (!contract.identity.home_country) errors.push("PERSONA_PROFILE.md Meta missing home_country");
-  if (!contract.identity.home_timezone) errors.push("PERSONA_PROFILE.md Meta missing home_timezone");
-  if (!contract.identity.living_style) errors.push("PERSONA_PROFILE.md Identity missing living_style");
-  if (!contract.identity.base_environment) {
-    errors.push("PERSONA_PROFILE.md Identity missing base_environment");
-  }
+  const { identity: i, rich: r, soul, appearance, memory, rhythm } = contract;
+  const required = [i.home_city, i.home_country, i.home_timezone, i.living_style, i.base_environment,
+    r?.persona_id, r?.display_name, r?.gender, r?.mbti, r?.life_stage, r?.primary_language,
+    soul.temperament, soul.emotional_style, soul.social_style, soul.cognitive_style,
+    appearance.default_home_style, appearance.default_outing_style, appearance.default_exercise_style];
+  if (required.some((item) => !item)) errors.push("Missing required persona scalar");
+  const age = Number(r?.age);
+  if (!Number.isInteger(age) || age < 16 || age > 99) errors.push("Invalid persona age");
   errors.push(...requiredListErrors(contract));
-  if (!contract.rich?.persona_id) errors.push("PERSONA_PROFILE.md Meta missing persona_id");
-  if (!contract.rich?.display_name) errors.push("PERSONA_PROFILE.md Identity missing display_name");
-  if (!contract.rich?.age) errors.push("PERSONA_PROFILE.md Identity missing age");
-  if (!contract.rich?.gender) errors.push("PERSONA_PROFILE.md Identity missing gender");
-  if (!contract.rich?.mbti) errors.push("PERSONA_PROFILE.md Identity missing mbti");
-  const lifeStage = contract.rich?.life_stage?.trim() ?? "";
-  if (!lifeStage) {
-    errors.push("PERSONA_PROFILE.md Identity missing life_stage");
-  } else if (BARE_AGE_RE.test(lifeStage)) {
-    errors.push(`PERSONA_PROFILE.md Identity life_stage must describe a real life stage rather than repeating the age ("${lifeStage}")`);
-  }
-  if (!contract.soul.temperament) errors.push("PERSONA_PROFILE.md Soul missing temperament");
-  if (!contract.soul.emotional_style) errors.push("PERSONA_PROFILE.md Soul missing emotional_style");
-  if (!contract.soul.social_style) errors.push("PERSONA_PROFILE.md Soul missing social_style");
-  if (!contract.soul.cognitive_style) errors.push("PERSONA_PROFILE.md Soul missing cognitive_style");
-  if (!contract.memory.long_term_habits.length) {
-    errors.push("PERSONA_PROFILE.md Stable Memory missing long_term_habits");
-  }
-  if (!contract.memory.long_term_preferences.length) {
-    errors.push("PERSONA_PROFILE.md Stable Memory missing long_term_preferences");
-  }
-  if (!contract.rhythm.weekday_bias.length) {
-    errors.push("PERSONA_PROFILE.md Daily Rhythm Tendencies missing weekday_bias");
-  }
-  if (!contract.rhythm.weekend_bias.length) {
-    errors.push("PERSONA_PROFILE.md Daily Rhythm Tendencies missing weekend_bias");
-  }
-  const timeOfDayCount = [
-    contract.rhythm.morning_bias,
-    contract.rhythm.afternoon_bias,
-    contract.rhythm.evening_bias,
-    contract.rhythm.late_night_bias,
-  ].filter((list) => list.length > 0).length;
-  if (timeOfDayCount < 3) {
-    errors.push(
-      "PERSONA_PROFILE.md Daily Rhythm Tendencies must populate at least 3 of morning_bias, afternoon_bias, evening_bias, late_night_bias",
-    );
-  }
-  for (const key of ["must", "should", "avoid"] as const) {
-    const tooShort = contract.constraints[key].filter((item) => item.trim().length < MIN_CONSTRAINT_RULE_CHARS);
-    if (tooShort.length > 0) {
-      errors.push(
-        `PERSONA_PROFILE.md Constraint Rules "${key}" entries must be substantive rules (>= ${MIN_CONSTRAINT_RULE_CHARS} chars), not bare keywords: ${tooShort.join(", ")}`,
-      );
-    }
-  }
-  if (
-    !contract.appearance.default_home_style ||
-    !contract.appearance.default_outing_style ||
-    !contract.appearance.default_exercise_style
-  ) {
-    errors.push(
-      "PERSONA_PROFILE.md Appearance Tendencies missing default_home_style, default_outing_style, or default_exercise_style",
-    );
-  }
-
-  const proseEntries: Array<[string, string]> = [
-    ["living_style", contract.identity.living_style ?? ""],
-    ["occupation_style", contract.identity.occupation_style ?? ""],
-    ["base_environment", contract.identity.base_environment ?? ""],
-    ["temperament", contract.soul.temperament ?? ""],
-    ["emotional_style", contract.soul.emotional_style ?? ""],
-    ["social_style", contract.soul.social_style ?? ""],
-    ["cognitive_style", contract.soul.cognitive_style ?? ""],
-    ["aesthetic_bias", contract.soul.aesthetic_bias ?? ""],
-    ["default_home_style", contract.appearance.default_home_style ?? ""],
-    ["default_outing_style", contract.appearance.default_outing_style ?? ""],
-    ["default_exercise_style", contract.appearance.default_exercise_style ?? ""],
-    ["appearance_priority", contract.appearance.appearance_priority ?? ""],
-    ...contract.memory.long_term_habits.map((v): [string, string] => ["long_term_habits", v]),
-    ...contract.memory.long_term_preferences.map((v): [string, string] => ["long_term_preferences", v]),
-    ...contract.memory.durable_commitments.map((v): [string, string] => ["durable_commitments", v]),
-    ...contract.memory.recurring_patterns.map((v): [string, string] => ["recurring_patterns", v]),
-    ...contract.constraints.must.map((v): [string, string] => ["constraints.must", v]),
-    ...contract.constraints.should.map((v): [string, string] => ["constraints.should", v]),
-    ...contract.constraints.avoid.map((v): [string, string] => ["constraints.avoid", v]),
-  ];
-  const seenByText = new Map<string, string>();
-  const reportedPairs = new Set<string>();
-  for (const [fieldName, rawText] of proseEntries) {
-    const normalized = rawText.trim().replace(/\s+/g, " ").toLowerCase();
-    if (normalized.length < 16) continue;
-    const prevField = seenByText.get(normalized);
-    if (!prevField) {
-      seenByText.set(normalized, fieldName);
-    } else if (prevField !== fieldName) {
-      const pairKey = [prevField, fieldName].sort().join("|") + "|" + normalized;
-      if (!reportedPairs.has(pairKey)) {
-        reportedPairs.add(pairKey);
-        errors.push(
-          `PERSONA_PROFILE.md duplicates identical prose across fields (${prevField} and ${fieldName}); write distinct details for each field`,
-        );
-      }
-    }
+  if (!memory.long_term_habits.length || !memory.long_term_preferences.length) errors.push("Missing stable habits");
+  if (!rhythm.weekday_bias.length || !rhythm.weekend_bias.length || !rhythm.evening_bias.length ||
+      !rhythm.late_night_bias.length || !(rhythm.morning_bias.length || rhythm.afternoon_bias.length)) {
+    errors.push("Missing required rhythm fields");
   }
 }
 
@@ -122,6 +30,9 @@ function checkDraftFields(contract: PersonaContractV1, errors: string[]) {
 export function validateProfile(profileText: string, mode: "draft" | "legacy", locked?: HomeLocation) {
   const errors: string[] = [];
   const parsed = parsePersonaProfileMarkdown(profileText);
+  if (parsed.parse_warnings.some((s) => s.startsWith("Duplicate"))) errors.push("Duplicate profile keys or sections");
+  const version = parsed.sections.meta?.schema_version;
+  if (version !== undefined && version !== PERSONA_CONTRACT_SCHEMA_VERSION) errors.push("Unsupported profile version");
   const contract = buildPersonaContractFromProfile(parsed);
   const home = contract.identity;
   const draft = mode === "draft";

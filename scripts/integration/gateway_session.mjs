@@ -6,6 +6,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createRpcChannel } from "./gateway_rpc.mjs";
 import { pluginConfig } from "./host_config.mjs";
+import { startTestModel } from "./test_model.mjs";
+import { candidate } from "../../tests/helpers/candidate.mjs";
 
 function resolveFreePort() {
   return new Promise((resolve, reject) => {
@@ -25,10 +27,12 @@ async function stopChild(child) {
   let timeout;
   try {
     await new Promise((resolve, reject) => {
-      child.once("close", resolve);
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
-      timeout = setTimeout(() => reject(new Error(`Process ${child.pid} did not stop`)), 10_000);
-      child.kill();
+      // A helper can inherit stdout and keep the close event waiting after the Gateway has exited.
+      child.once("exit", resolve);
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+      timeout = setTimeout(() => reject(new Error(`Process ${child.pid} did not stop`)), 25_000);
+      if (child.connected) child.disconnect();
+      else child.kill();
     });
   } finally {
     clearTimeout(killTimer);
@@ -58,6 +62,20 @@ async function awaitHealth(port, failure) {
 export async function withGatewaySession({ hostRoot, workspaceDir, env, configPath, token, pluginRoot }, run) {
   const port = await resolveFreePort();
   const config = pluginConfig(workspaceDir, pluginRoot);
+  const inference = [];
+  const model = await startTestModel(body => {
+    const text = JSON.stringify(body.messages);
+    const review = text.includes("Review this candidate");
+    inference.push({ review, private: text.includes("PRIVATE_"), messages: body.messages.length });
+    return JSON.stringify(review ? { pass: true, issues: [] } : candidate());
+  });
+  config.models = { providers: { "mock-openai": {
+    baseUrl: model.baseUrl, apiKey: "local-test", api: "openai-completions",
+    models: [{ id: "mock-main", name: "Synthetic", reasoning: false, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 256000, maxTokens: 8192 }],
+  } } };
+  config.agents.defaults.model = { primary: "mock-openai/mock-main", fallbacks: [] };
+  config.agents.defaults.thinkingDefault = "off";
   config.plugins.entries["memory-core"] = { config: { dreaming: { enabled: false } } };
   const gatewayLogPath = path.join(path.dirname(configPath), `gateway-${port}.log`);
   fs.writeFileSync(configPath, JSON.stringify({
@@ -76,19 +94,31 @@ export async function withGatewaySession({ hostRoot, workspaceDir, env, configPa
     failure ??= error;
     channel?.close(error);
   }
+  const windows = process.platform === "win32";
+  const preload = windows ? ["--import", new URL("./gateway_shutdown.mjs", import.meta.url).href] : [];
   const gateway = spawn(
     process.execPath,
-    [path.join(hostRoot, "openclaw.mjs"), "gateway", "run", "--port", String(port), "--bind", "loopback"],
-    { cwd: workspaceDir, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+    [...preload, path.join(hostRoot, "openclaw.mjs"), "gateway", "run", "--port", String(port), "--bind", "loopback"],
+    { cwd: workspaceDir, env, windowsHide: true, stdio: windows ? ["ignore", "ignore", "ignore", "ipc"] : "ignore" },
   );
-  gateway.stdout.on("data", appendLog);
-  gateway.stderr.on("data", appendLog);
   gateway.on("error", fail);
   gateway.once("exit", (code, signal) => fail(new Error(`Gateway exited (${signal ?? code})`)));
 
   try {
     await awaitHealth(port, () => failure);
-    if (failure) throw failure;
+    // Initial registry refresh can retire early command handlers after healthz is ready.
+    const deadline = Date.now() + 60_000;
+    let settled;
+    while (Date.now() < deadline) {
+      if (failure) throw failure;
+      const rows = fs.existsSync(gatewayLogPath) ? fs.readFileSync(gatewayLogPath, "utf8") : "";
+      if (/startup\.maintenance\.plugin-registry [0-9]/.test(rows)) {
+        const last = Math.max(rows.lastIndexOf("plugins.reload"), rows.lastIndexOf("gateway/reload"));
+        if (!settled || last !== settled.last) settled = { last, since: Date.now() };
+        if (Date.now() - settled.since > 8000) break;
+      }
+      await pause(500);
+    }
     rpcClient = spawn(
       process.execPath,
       [fileURLToPath(new URL("../live-gateway-client.mjs", import.meta.url))],
@@ -100,14 +130,14 @@ export async function withGatewaySession({ hostRoot, workspaceDir, env, configPa
       },
     );
     rpcClient.stderr.on("data", appendLog);
-    channel = createRpcChannel(rpcClient);
+    channel = createRpcChannel(rpcClient, { requestTimeoutMs: 380_000 });
     await channel.ready;
-    return await run({ rpc: channel.rpc, port });
+    return await run({ rpc: channel.rpc, port, model, inference });
   } catch (error) {
     throw new Error(`Gateway integration failed: ${error.message}\n${logs}`, { cause: error });
   } finally {
     channel?.close();
-    const stopped = await Promise.allSettled([stopChild(rpcClient), stopChild(gateway)]);
+    const stopped = await Promise.allSettled([stopChild(rpcClient), stopChild(gateway), model.close()]);
     for (const result of stopped) {
       if (result.status === "rejected") throw result.reason;
     }

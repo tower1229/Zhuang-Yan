@@ -2,14 +2,17 @@ export const MEMORY_BEGIN_MARKER = "<!-- PERSONA-SKILL:MEMORY:BEGIN -->";
 export const MEMORY_END_MARKER = "<!-- PERSONA-SKILL:MEMORY:END -->";
 
 function findManagedBlockRange(content: string): { start: number; end: number } | undefined {
-  const beginIndex = content.indexOf(MEMORY_BEGIN_MARKER);
-  if (beginIndex === -1) return undefined;
-  const searchFrom = beginIndex + MEMORY_BEGIN_MARKER.length;
-  const endIndex = content.indexOf(MEMORY_END_MARKER, searchFrom);
-  if (endIndex === -1) return undefined;
-  const nestedBegin = content.indexOf(MEMORY_BEGIN_MARKER, searchFrom);
-  if (nestedBegin !== -1 && nestedBegin < endIndex) return undefined;
-  return { start: beginIndex, end: endIndex + MEMORY_END_MARKER.length };
+  const start = content.indexOf(MEMORY_BEGIN_MARKER);
+  const last = content.indexOf(MEMORY_END_MARKER);
+  if (start === -1 && last === -1) return;
+  const end = last + MEMORY_END_MARKER.length;
+  if (start < 0 || last < start || content.lastIndexOf(MEMORY_BEGIN_MARKER) !== start ||
+      content.lastIndexOf(MEMORY_END_MARKER) !== last ||
+      (start > 0 && content[start - 1] !== "\n" && !(start === 1 && content[0] === "\uFEFF")) ||
+      (end < content.length && !content.startsWith("\n", end) && !content.startsWith("\r\n", end))) {
+    throw new Error("Ambiguous legacy memory block");
+  }
+  return { start, end };
 }
 
 export function extractMemoryManagedBlock(content: string): string | undefined {
@@ -29,7 +32,7 @@ function normalizeDraftManagedBlock(draftMemoryText: string): string {
 
 export function patchMemoryManagedBlock(existingContent: string, draftMemoryText: string): string {
   const managedBlock = normalizeDraftManagedBlock(draftMemoryText);
-  if (existingContent.trim() === "") {
+  if (existingContent === "") {
     return `${managedBlock}\n`;
   }
   const range = findManagedBlockRange(existingContent);
@@ -38,5 +41,6 @@ export function patchMemoryManagedBlock(existingContent: string, draftMemoryText
     const after = existingContent.slice(range.end);
     return after === "" ? `${before}${managedBlock}\n` : `${before}${managedBlock}${after}`;
   }
-  return `${managedBlock}\n\n${existingContent}`;
+  const bom = existingContent.startsWith("\uFEFF") ? "\uFEFF" : "";
+  return bom + managedBlock + "\n\n" + existingContent.slice(bom.length);
 }

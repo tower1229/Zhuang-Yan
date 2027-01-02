@@ -100,7 +100,10 @@ test("sync-local-openclaw installs fresh and force-overwrites stale extension wi
   const installedTools = path.join(stateDir, "extensions", "persona-plugin", "dist", "src", "tools", "persona_tools.js");
   const expectedToolsHash = sha256(path.join(repoRoot, "dist", "src", "tools", "persona_tools.js"));
   assert.equal(sha256(installedTools), expectedToolsHash);
-  assert.match(fs.readFileSync(installedTools, "utf8"), /projections\.soul/);
+  const source = fs.readFileSync(installedTools, "utf8");
+  assert.doesNotMatch(source, /draft_id|persona_propose_change/);
+  assert.match(source, /expected_revision/);
+  assert.doesNotMatch(source, /projections\.soul/);
   assert.deepEqual(listStagingDirs(repoRoot), []);
   assert.deepEqual(listStagingDirs(path.join(stateDir, "extensions", "persona-plugin")), []);
 

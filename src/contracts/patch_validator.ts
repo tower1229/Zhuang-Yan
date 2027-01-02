@@ -16,7 +16,7 @@ type Fields<T> = {
 };
 
 // One allowlist drives validation and normalization. New patch fields require a rule.
-const PATCH_FIELDS = {
+export const PATCH_FIELDS = {
   relocation: { city: "required", country: "optional", timezone: "optional" },
   career_change: { occupation_style: "required" },
   durable_rhythm_change: { windows: "windows" },
@@ -44,7 +44,7 @@ const PATCH_FIELDS = {
 } as const satisfies { [T in PersonaPatchType]: Fields<Extract<PersonaPatchV1, { type: T }>> };
 
 function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0 && !/[\r\n]/.test(value);
+  return typeof value === "string" && value.length <= 1024 && value.trim().length > 0 && !/[\p{Cc}\p{Zl}\p{Zp}]|<!--|-->/u.test(value);
 }
 
 function normalizeOptionalScalar(
@@ -52,7 +52,7 @@ function normalizeOptionalScalar(
   fieldName: string,
 ): { ok: true; value?: string } | { ok: false; reason: string } {
   if (value === undefined) return { ok: true, value: undefined };
-  if (typeof value !== "string" || /[\r\n]/.test(value)) {
+  if (typeof value !== "string" || value.length > 1024 || /[\p{Cc}\p{Zl}\p{Zp}]|<!--|-->/u.test(value)) {
     return { ok: false, reason: `${fieldName} must be a string` };
   }
   const trimmed = value.trim();
@@ -64,13 +64,13 @@ function normalizeOptionalStringArray(
   fieldName: string,
 ): { ok: true; value?: string[] } | { ok: false; reason: string } {
   if (value === undefined) return { ok: true, value: undefined };
-  if (!Array.isArray(value)) {
+  if (!Array.isArray(value) || value.length > 64) {
     return { ok: false, reason: `${fieldName} must be an array of strings` };
   }
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of value) {
-    if (typeof item !== "string" || /[\r\n]/.test(item)) {
+    if (typeof item !== "string" || item.length > 1024 || /[\p{Cc}\p{Zl}\p{Zp}]|<!--|-->/u.test(item)) {
       return { ok: false, reason: `${fieldName} must contain only strings` };
     }
     const trimmed = item.trim();

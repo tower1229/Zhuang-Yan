@@ -150,21 +150,6 @@ export type PersonaPatchV1 =
       plausible_activities_add?: string[];
     };
 
-export interface PersonaLifecycleEventV2 {
-  protocol: "persona_lifecycle_v2";
-  action: "initialized" | "rebuilt";
-  revision: number;
-  workspace_dir: string;
-  agent_id: string;
-  home_city?: string;
-  home_city_id?: string;
-  home_area?: string;
-  home_country?: string;
-  home_timezone?: string;
-  base_environment?: string;
-  default_home_style?: string;
-}
-
 export interface EvolutionRecord {
   domain: PersonaPatchType;
   transition_event_id: string;
@@ -182,25 +167,15 @@ export interface CommittedEventRecord {
   committed_at: string;
 }
 
-export interface PreparedReceiptRecord {
-  receipt_id: string;
-  transition_event_id: string;
-  patch: PersonaPatchV1;
-  patch_digest: string;
-  expected_revision: number;
-  created_at: string;
-  expires_at: string;
-  consumed_at?: string;
-}
-
 export interface DraftSnapshot {
   profile_text: string;
   soul_text: string;
   memory_text: string;
+  prose?: string[];
 }
 
 // Order is part of the v2 draft digest and recovery plan.
-export const WORKSPACE_TARGET_PATHS = [
+export const LEGACY_TARGETS = [
   "persona/PERSONA_PROFILE.md",
   "SOUL.md",
   "MEMORY.md",
@@ -208,7 +183,9 @@ export const WORKSPACE_TARGET_PATHS = [
   "IDENTITY.md",
 ] as const;
 
-export type WorkspaceTarget = (typeof WORKSPACE_TARGET_PATHS)[number];
+export type WorkspaceTarget = (typeof LEGACY_TARGETS)[number];
+export const WORKSPACE_TARGET_PATHS = LEGACY_TARGETS.filter((name) => name !== "MEMORY.md");
+export type ActiveTarget = (typeof WORKSPACE_TARGET_PATHS)[number];
 export type PersonaWorkspaceDraftFiles = Record<WorkspaceTarget, string>;
 export type RelocationPatch = Extract<PersonaPatchV1, { type: "relocation" }>;
 
@@ -223,10 +200,22 @@ export interface PendingInitialization {
 }
 
 export interface ProjectionRecoveryState {
+  plan?: import("../profile/workspace_draft").ProjectionPlan;
+  baseline?: Partial<Record<WorkspaceTarget, string>>;
+  retained_soul?: { approved: string; actual: string };
+  last_receipt?: {
+    id: string;
+    request?: string;
+    revision: number;
+    kind: string;
+    supersedes?: string;
+    retained?: string[];
+  };
   pending_profile?: boolean;
   pending_location?: RelocationPatch;
   profile_synced_revision: number;
   identity_synced_revision: number;
+  identity_fields?: Record<string, string>;
   last_projection_error?: string;
   last_synced_at?: string;
 }
@@ -243,7 +232,6 @@ export interface StoredPersonaRecordV2 {
   contract: PersonaContractV1;
   last_evolutions: Partial<Record<PersonaPatchType, EvolutionRecord>>;
   committed_events: Record<string, CommittedEventRecord>;
-  pending_receipts: Record<string, PreparedReceiptRecord>;
   projection_recovery: ProjectionRecoveryState;
   recent_samples?: SampleHistoryEntry[];
   snapshot_key?: string;
@@ -251,13 +239,13 @@ export interface StoredPersonaRecordV2 {
 }
 
 export interface PersonaCapabilities {
-  protocol_version: "2";
+  protocol_version: "3";
   patch_version: "1";
   allowed_change_types: readonly PersonaPatchType[];
   rhythm_activity_keys: readonly RhythmActivityKey[];
-  transport: "gateway_rpc";
-  transports: readonly ("after_tool_call" | "gateway_rpc")[];
-  after_tool_call_protocol: "after_tool_call_v2";
+  transport: "agent_tool";
+  transports: readonly ["agent_tool"];
+  status_transport: "gateway_rpc";
 }
 
 export interface MbtiLookupResult {
@@ -292,7 +280,16 @@ export interface Disposition {
   cadence: string;
 }
 
+export interface AnchorIds {
+  occupation?: string;
+  environment?: string;
+  hobbies?: string[];
+  origin?: string;
+  aesthetic?: string;
+}
+
 export interface PersonaAnchors {
+  ids?: AnchorIds;
   // Missing on samples locked before disposition sampling shipped.
   disposition?: Disposition;
   occupation: string;
@@ -308,7 +305,7 @@ export interface SampleHistoryEntry extends Partial<HomeLocation> {
   anchors?: PersonaAnchors;
 }
 
-export type PersonaAgeBand = "campus" | "early_career" | "mid_career" | "senior";
+export type PersonaAgeBand = "16-22" | "23-30" | "31-45" | "46-99";
 
 export interface PersonaSample extends HomeLocation, PersonaAnchors {
   baseline: number;
@@ -316,54 +313,54 @@ export interface PersonaSample extends HomeLocation, PersonaAnchors {
   age_band?: PersonaAgeBand;
 }
 
+export interface DraftPresentation { run: string; digest: string; at: number }
+
 export interface InterviewSessionState {
-  requested_city?: HomeLocation;
-  city_pool?: string;
-  sample?: PersonaSample;
+  version: 3;
   interview_id: string;
-  approval?: {
-    id: string;
-    status: "pending" | "cancelled" | "timeout" | "deny" | "allow-once";
-    expires_at: number;
-  };
-  workspace_key?: string;
-  active: boolean;
+  answers_revision: number;
+  expires: number;
+  workspace_key: string;
+  scope: string;
   mode: "init" | "rebuild";
   step: InterviewStep;
-  overwrite_confirmed: boolean;
-  preview_confirmed?: boolean;
-  return_to_preview?: boolean;
-  saved_preferences?: Partial<SupportReceptionMode>;
-  rejected_names?: string[];
   existing_targets: string[];
   interview_language: "zh" | "en";
   human_mbti?: string;
   persona_gender?: "Male" | "Female";
   persona_mbti?: string;
-  lookup_result?: MbtiLookupResult;
+  partnerChosen?: boolean;
   persona_name?: string;
   persona_age?: number;
-  support_reception_mode: Partial<SupportReceptionMode>;
-  user_facts: {
-    name?: string;
-    call_them?: string;
-    pronouns?: string;
-    pronouns_asked?: boolean;
-    timezone?: string;
-    notes?: string;
-    notes_asked?: boolean;
-    existing_notes?: string;
-    existing_seeded?: boolean;
+  rejected_names?: string[];
+  requested_city?: HomeLocation;
+  city_pool?: string;
+  occupation?: string;
+  character_details?: string;
+  sample?: PersonaSample;
+  user_facts: import("../profile/user_file").UserFields;
+  reused: import("../profile/user_file").UserFields;
+  note?: string;
+  duplicateNote?: boolean;
+  compatibilitySkip?: boolean;
+  factsReviewed?: boolean;
+  pendingAnswers?: Record<string, unknown>;
+  rebuildSnapshot?: string;
+  keepSoul?: string;
+  replacements?: Partial<Record<ActiveTarget, string>>;
+  presented?: DraftPresentation & { first?: DraftPresentation };
+  lastAnswer?: { run: string; digest: string };
+  synthesis?: {
+    id: string;
+    status: "running" | "failed" | "completed";
+    deadline: number;
+    calls: import("../quality/model_review").CallStat[];
+    reason?: string;
   };
-  started_at: string;
-  updated_at: string;
-}
-
-export interface QualityGateResult {
-  ok: boolean;
-  errors: string[];
-  warnings: string[];
-  llm_reviewed: boolean;
+  rejected: string[];
+  generated?: import("../quality/model_review").Generated;
+  input_digest?: string;
+  draft?: import("../profile/workspace_draft").WorkspaceDraft;
 }
 
 export function emptyPersonaContract(): PersonaContractV1 {

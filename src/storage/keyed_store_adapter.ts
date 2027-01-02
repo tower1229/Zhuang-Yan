@@ -24,7 +24,16 @@ export type KeyedStoreCompareResult<T> =
   | { status: "applied" | "unchanged" }
   | { status: "conflict"; current: KeyedStoreObservation<T> };
 
+interface KeyRange {
+  keyStartInclusive: string;
+  keyEndExclusive: string;
+  limit: number;
+  exclusiveStart?: boolean;
+  order?: "asc" | "desc";
+}
+
 export interface KeyedStoreV2Like<T> {
+  entriesInKeyRange?(range: KeyRange): Promise<KeyedStoreEntry<T>[]>;
   register(key: string, value: T, opts?: { ttlMs?: number }): Promise<void>;
   lookup(key: string): Promise<T | undefined>;
   delete(key: string): Promise<boolean>;
@@ -77,6 +86,17 @@ export function createInMemoryKeyedStoreV2<T>(): KeyedStoreV2Like<T> {
 
     async delete(key) {
       return rows.delete(key);
+    },
+
+    async entriesInKeyRange(range) {
+      const keys = [...rows.keys()].filter((k) =>
+        (range.exclusiveStart ? k > range.keyStartInclusive : k >= range.keyStartInclusive) &&
+        k < range.keyEndExclusive && liveRow(k)).sort();
+      if (range.order === "desc") keys.reverse();
+      return keys.slice(0, range.limit).map((key) => {
+        const row = rows.get(key)!;
+        return { key, value: structuredClone(row.value), createdAt: row.createdAt };
+      });
     },
 
     async entries() {
@@ -149,8 +169,8 @@ export function openRetainedKeyedStore<T>(
       throw new Error("openKeyedStoreV2 is missing required operations");
     }
     return store;
-  } catch (error) {
-    api.logger?.warn?.(`Cannot open retained persona store ${namespace}: ${String(error)}`);
+  } catch {
+    api.logger?.warn?.(`Cannot open retained persona store ${namespace}`);
     // Keep diagnostics available, but never acknowledge a volatile read or write.
     const unavailable = async (): Promise<never> => {
       throw new Error(`persona_storage_unavailable: ${namespace}`);

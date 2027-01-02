@@ -56,7 +56,7 @@ function parseYamlBlock(
   lines: string[],
   warnings: string[],
 ): StructuredSection {
-  const entries: StructuredSection = {};
+  const entries: StructuredSection = Object.create(null);
   let blockKey: string | null = null;
 
   for (const rawLine of lines) {
@@ -69,7 +69,7 @@ function parseYamlBlock(
       entries[blockKey] = typeof prior === "string" ? prior + "\n" + line.trim() : line.trim();
       continue;
     }
-    const listMatch = line.match(/^\s{2,}-\s+(.+)$/);
+    const listMatch = line.match(/^\s{2,}-\s+(\S.*)$/);
     if (listMatch && blockKey) {
       const existing = entries[blockKey];
       const current = Array.isArray(existing) ? existing : [];
@@ -78,14 +78,15 @@ function parseYamlBlock(
       continue;
     }
 
-    const scalarMatch = line.match(/^([A-Za-z0-9_ -]+):\s*(.*)$/);
+    const scalarMatch = line.match(/^([A-Za-z0-9_ -]+):(.*)$/);
     if (!scalarMatch) {
-      warnings.push(`Ignored malformed YAML line in section "${sectionName}": ${line.trim()}`);
+      warnings.push(`Ignored malformed YAML line in section "${sectionName}"`);
       blockKey = null;
       continue;
     }
 
     const key = normalizeEntryKey(scalarMatch[1]);
+    if (Object.hasOwn(entries, key)) warnings.push("Duplicate key in " + sectionName);
     const rawValue = scalarMatch[2];
     if (!rawValue.trim()) {
       entries[key] = [];
@@ -148,7 +149,7 @@ function parseStructuredSection(
   lines: string[],
   warnings: string[],
 ): { entries: StructuredSection; rawWorldRhythm?: string; hasLegacyConstraintHeadings: boolean } {
-  const entries: StructuredSection = {};
+  const entries: StructuredSection = Object.create(null);
   let pendingListKey: string | null = null;
   let collectingWorldRhythm = false;
   const worldRhythmLines: string[] = [];
@@ -163,7 +164,10 @@ function parseStructuredSection(
     if (/^```/.test(line.trim())) {
       if (activeFenceLines) {
         const parsedBlock = parseYamlBlock(sectionName, activeFenceLines, warnings);
-        Object.assign(entries, parsedBlock);
+        for (const [key, value] of Object.entries(parsedBlock)) {
+          if (Object.hasOwn(entries, key)) warnings.push("Duplicate key in " + sectionName);
+          else entries[key] = value;
+        }
         activeFenceLines = null;
       } else {
         activeFenceLines = [];
@@ -179,33 +183,36 @@ function parseStructuredSection(
 
     if (!line.trim()) continue;
 
-    if (collectingWorldRhythm && /^\s{2,}/.test(line) && !/^\s*[-*]\s+/.test(line)) {
+    // Parse indentation and the list marker before the field so long spacing is consumed once.
+    const item = line.match(/^\s*[-*]\s+(\S.*)$/)?.[1];
+    const indented = /^\s{2,}/.test(line);
+    if (collectingWorldRhythm && indented && !item) {
       worldRhythmLines.push(line.trim());
       continue;
     }
     collectingWorldRhythm = false;
 
-    const nestedListMatch = line.match(/^\s{2,}[-*]\s+(.+)$/);
-    if (pendingListKey && nestedListMatch) {
+    if (pendingListKey && indented && item) {
       const existing = entries[pendingListKey];
       const current = Array.isArray(existing) ? existing : [];
-      current.push(nestedListMatch[1].trim());
+      current.push(item.trim());
       entries[pendingListKey] = current;
       continue;
     }
-    if (nestedListMatch) {
-      warnings.push(`Ignored malformed line in section "${sectionName}": ${line.trim()}`);
+    if (indented && item) {
+      warnings.push(`Ignored malformed line in section "${sectionName}"`);
       continue;
     }
 
-    const bulletMatch = line.match(/^\s*[-*]\s+(?:\*{1,2})?([^:*]+?)(?:\*{1,2})?:\*{0,2}\s*(.*)$/);
+    const bulletMatch = item?.match(/^\*{0,2}([^:*]+?)\*{0,2}:\*{0,2}(.*)$/);
     if (!bulletMatch) {
-      warnings.push(`Ignored malformed line in section "${sectionName}": ${line.trim()}`);
+      warnings.push(`Ignored malformed line in section "${sectionName}"`);
       pendingListKey = null;
       continue;
     }
 
     const key = normalizeEntryKey(bulletMatch[1].trim());
+    if (Object.hasOwn(entries, key)) warnings.push("Duplicate key in " + sectionName);
     const rawValue = bulletMatch[2];
     if (sectionName === "daily_rhythm_tendencies" && key === "world_rhythm_constraints") {
       if (rawValue.trim()) {
@@ -237,21 +244,38 @@ function parseStructuredSection(
   return { entries, rawWorldRhythm, hasLegacyConstraintHeadings };
 }
 
+// Comments can disable whole declarations or follow a value. Never join fragments
+// across a comment: that could manufacture a key, heading or value the author hid.
+function activeProfileLines(text: string): string[] | undefined {
+  const lines = text.split(/\r\n?|\n/);
+  let hidden = false;
+  for (const [index, line] of lines.entries()) {
+    if (!hidden && !line.includes("<!--") && !line.includes("-->")) continue;
+    const parts = line.split(/(<!--|-->)/);
+    lines[index] = hidden ? "" : parts[0]!;
+    for (let i = 1; i < parts.length; i += 2) {
+      const opening = parts[i] === "<!--";
+      if (opening === hidden || (!opening && parts[i + 1]!.trim())) return;
+      hidden = opening;
+    }
+  }
+  return hidden ? undefined : lines;
+}
+
 export function parsePersonaProfileMarkdown(rawText: string): ParsedPersonaProfile {
-  const text = rawText.trim();
-  if (!text) {
+  const lines = activeProfileLines(rawText.trim());
+  if (!lines?.some(line => line.trim())) {
     return {
       found: false,
       raw_text: "",
       sections: {},
-      parse_warnings: [],
+      parse_warnings: lines ? [] : ["Ambiguous profile comment"],
       has_legacy_constraint_headings: false,
     };
   }
 
   const sections: Partial<Record<SupportedProfileSection, StructuredSection>> = {};
   const warnings: string[] = [];
-  const lines = rawText.split(/\r?\n/);
   let currentSection: SupportedProfileSection | undefined;
   let buffer: string[] = [];
   let rawWorldRhythm: string | undefined;
@@ -260,6 +284,7 @@ export function parsePersonaProfileMarkdown(rawText: string): ParsedPersonaProfi
   const flushCurrentSection = () => {
     if (!currentSection) return;
     const parsed = parseStructuredSection(currentSection, buffer, warnings);
+    if (Object.hasOwn(sections, currentSection)) warnings.push("Duplicate section " + currentSection);
     sections[currentSection] = parsed.entries;
     if (parsed.rawWorldRhythm) rawWorldRhythm = parsed.rawWorldRhythm;
     if (parsed.hasLegacyConstraintHeadings) hasLegacyConstraintHeadings = true;
@@ -267,10 +292,11 @@ export function parsePersonaProfileMarkdown(rawText: string): ParsedPersonaProfi
   };
 
   for (const line of lines) {
-    const sectionMatch = line.match(/^##\s+(.+)$/);
+    const sectionMatch = line.match(/^##\s+(\S.*)$/);
     if (sectionMatch) {
       flushCurrentSection();
-      currentSection = SECTION_NAME_MAP[sectionMatch[1].trim().toLowerCase()];
+      const label = sectionMatch[1].trim().toLowerCase();
+      currentSection = Object.hasOwn(SECTION_NAME_MAP, label) ? SECTION_NAME_MAP[label] : undefined;
       buffer = [];
       continue;
     }

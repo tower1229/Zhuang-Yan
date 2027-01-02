@@ -1,3 +1,4 @@
+import os from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -9,11 +10,11 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("package.json and openclaw.plugin.json satisfy v2.0 OpenClaw >=2026.12.21 contract", () => {
+test("package.json and openclaw.plugin.json satisfy v4.0 OpenClaw >=2026.12.21 contract", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "openclaw.plugin.json"), "utf8"));
 
-  assert.equal(pkg.version, "2.0.0");
+  assert.equal(pkg.version, "4.0.5");
   assert.equal(pkg.engines?.node, ">=24.22.1 <25 || >=26.12.1");
   assert.equal(pkg.peerDependencies?.openclaw, ">=2026.12.21");
   assert.deepEqual(pkg.dependencies ?? {}, {});
@@ -22,7 +23,7 @@ test("package.json and openclaw.plugin.json satisfy v2.0 OpenClaw >=2026.12.21 c
   assert.equal(pkg.openclaw?.install?.minHostVersion, ">=2026.12.21");
 
   assert.equal(manifest.id, "persona-plugin");
-  assert.equal(manifest.version, "2.0.0");
+  assert.equal(manifest.version, "4.0.5");
   assert.equal(manifest.configSchema?.additionalProperties, false);
   assert.deepEqual(manifest.contracts?.conversationAccess, ["read"]);
   assert.deepEqual(manifest.contracts?.tools, [
@@ -31,10 +32,11 @@ test("package.json and openclaw.plugin.json satisfy v2.0 OpenClaw >=2026.12.21 c
     "persona_interview_advance",
     "persona_commit_initialization",
     "persona_rebuild_managed_profile",
+    "persona_apply_change",
   ]);
 });
 
-test("the pinned development host can use its overridden parsers, glob matcher and npm CLI", () => {
+test("the pinned development host can use its overridden parsers, glob matcher, WebSocket and npm CLI", () => {
   const host = createRequire(require.resolve("openclaw"));
   const { parseHTML, DOMParser } = host("linkedom");
   const { document } = parseHTML('<main><a class="topic">a &amp; b</a></main>');
@@ -45,6 +47,8 @@ test("the pinned development host can use its overridden parsers, glob matcher a
   const html = "<p>one &amp; two</p>";
   assert.equal(parser.serialize(parser.parseFragment(html)), html);
   assert.equal(host("minimatch").minimatch("src/profile/profile_parser.ts", "src/**/*.ts"), true);
+  assert.equal(typeof host("ws").WebSocketServer, "function");
+  assert.equal(host("ws/package.json").version, require("../package.json").overrides["openclaw@2026.12.21"].ws);
   const npm = host.resolve("npm/package.json");
   assert.ok(fs.existsSync(path.resolve(path.dirname(npm), host("npm/package.json").bin.npm)));
 });
@@ -100,7 +104,7 @@ test("resolvePersonaPluginConfig validates defaults, bounds, types, and matches 
   const schemaProps = manifest.configSchema.properties;
 
   const defaults = resolvePersonaPluginConfig();
-  assert.deepEqual(Object.keys(defaults).sort(), Object.keys(schemaProps).sort());
+  assert.deepEqual(Object.keys(defaults).sort(), Object.keys(schemaProps).filter(key => key !== "receiptTtlMs").sort());
   for (const [key, prop] of Object.entries(schemaProps)) {
     assert.equal(defaults[key], prop.default, `Default mismatch for config key "${key}"`);
   }
@@ -111,7 +115,7 @@ test("resolvePersonaPluginConfig validates defaults, bounds, types, and matches 
     ownerDeviceId: "a".repeat(64),
     enableLlmQualityReview: true,
     llmReviewTimeoutMs: 5000,
-    receiptTtlMs: 60000,
+    llmSynthesisTimeoutMs: 70000,
   });
   assert.deepEqual(custom, {
     enablePromptInjection: false,
@@ -119,13 +123,15 @@ test("resolvePersonaPluginConfig validates defaults, bounds, types, and matches 
     ownerDeviceId: "a".repeat(64),
     enableLlmQualityReview: true,
     llmReviewTimeoutMs: 5000,
-    receiptTtlMs: 60000,
+    llmSynthesisTimeoutMs: 70000,
   });
 
   assert.throws(() => resolvePersonaPluginConfig([]), /must be an object/);
   assert.throws(() => resolvePersonaPluginConfig({ unknownField: true }), /unknown configuration field/);
   assert.throws(() => resolvePersonaPluginConfig({ enablePromptInjection: "true" }), /must be a boolean/);
   assert.equal(defaults.enableInteractionPreferences, true);
+  assert.equal(defaults.enableLlmQualityReview, true);
+  for (const v of [4999, 180001, "60000"]) assert.throws(() => resolvePersonaPluginConfig({ llmSynthesisTimeoutMs: v }));
   assert.throws(() => resolvePersonaPluginConfig({ enableInteractionPreferences: "true" }), /must be a boolean/);
   for (const ownerDeviceId of [null, true, ["device"], "*", "  ", "0".repeat(63), "g".repeat(64)]) {
     assert.throws(() => resolvePersonaPluginConfig({ ownerDeviceId }), /ownerDeviceId/);
@@ -134,8 +140,7 @@ test("resolvePersonaPluginConfig validates defaults, bounds, types, and matches 
   assert.throws(() => resolvePersonaPluginConfig({ llmReviewTimeoutMs: 500 }), /between 1000 and 60000/);
   assert.throws(() => resolvePersonaPluginConfig({ llmReviewTimeoutMs: 60001 }), /between 1000 and 60000/);
   assert.throws(() => resolvePersonaPluginConfig({ llmReviewTimeoutMs: 5000.5 }), /integer/);
-  assert.throws(() => resolvePersonaPluginConfig({ receiptTtlMs: 1000 }), /between 5000 and 3600000/);
-  assert.throws(() => resolvePersonaPluginConfig({ receiptTtlMs: 3600001 }), /between 5000 and 3600000/);
+  assert.deepEqual(resolvePersonaPluginConfig({ receiptTtlMs: 60000 }), defaults);
 });
 
 test("package.json files whitelist contains only existing required runtime paths", () => {
@@ -172,10 +177,38 @@ test("bundled Skill routes managed updates through the plugin and leaves avatars
   assert.match(skill, /\/persona recover/);
   assert.match(update, /persona\.effect\.prepare[\s\S]*persona\.effect\.commit/);
   assert.match(update, /禁止直接写入 PROFILE 或 IDENTITY/);
-  assert.match(update, /独立 Skill（仅限明确未启用原生插件且工作区未受管）/);
-  assert.match(soul, /Never edit a managed profile/);
+  assert.match(update, /独立 Skill 只能提供建议/);
+  assert.match(update, /persona_apply_change/);
+  for (const text of [skill, update, read("references/protocols/initialization-flow.md")]) {
+    assert.doesNotMatch(text, /owner_and_host_approval_required|persona_propose_change|draft_id|\/persona (generate|approve)/);
+  }
+  assert.match(soul, /语气示例[\s\S]*不能当作当下事实/);
+  assert.doesNotMatch(soul, /persona_apply_change|persona_interview_advance|\/persona /);
   assert.match(consumer, /禁止直接回写受管文件/);
   for (const text of [skill, update, drafting, soul, consumer, read("README.md"), read("README_ZH.md")]) {
     assert.doesNotMatch(text, /avatar_missing|avatar_prompt_seed|^- Avatar:/im);
+  }
+});
+
+test("offline fixtures keep the v2 wire sample and offer a real four-file v3 sample separately", t => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "zy-export-"));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  for (const version of [2, 3]) {
+    const file = path.join(work, String(version) + ".json");
+    const result = spawnSync(process.execPath, [
+      "scripts/integration/export_interaction_fixture.mjs", file, ...(version === 3 ? ["--v3"] : []),
+    ], { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const row = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (version === 2) {
+      assert.deepEqual(Object.keys(row), ["draft", "legacyDraft", "partial", "menus"]);
+      assert.ok(row.legacyDraft.projections.memory);
+    } else {
+      assert.equal(row.version, 3);
+      assert.deepEqual(Object.keys(row.files).sort(), ["IDENTITY.md", "SOUL.md", "USER.md", "persona/PERSONA_PROFILE.md"]);
+      assert.match(row.files["USER.md"], /closeness_preference/);
+      assert.doesNotMatch(row.files["persona/PERSONA_PROFILE.md"], /closeness_preference/);
+      assert.doesNotMatch(JSON.stringify(row), /PRIVATE_USER|PRIVATE_NOTE/);
+    }
   }
 });

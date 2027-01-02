@@ -1,135 +1,101 @@
-import type { KeyedAsyncQueue } from "openclaw/plugin-sdk/core";
-import { validatePersonaPatchV1 } from "../contracts/patch_validator";
-import { readOptionalString } from "../lib/guards";
-import { DEFAULT_RECEIPT_TTL_MS } from "../plugin_metadata";
-import type { DraftSnapshot, StoredPersonaRecordV2 } from "../types/persona_contract";
+import { checkSampleBaseline, nextHistory } from "../sampling/persona_sample";
+import { computePatchDigest } from "../contracts/patch_validator";
+import { basis, freezePlan, PROFILE, type WorkspaceDraft } from "../profile/workspace_draft";
+import { stamp } from "../profile/workspace_files";
+import type { StoredPersonaRecordV2 } from "../types/persona_contract";
+import { hasPending, legacySelection, legacyTargets } from "./projection_recovery";
 import { EffectHistory } from "./effect_history";
-import { EffectMutations, type CommitEffectResult, type PrepareEffectResult } from "./effect_mutations";
-import { buildWorkspaceScopeKey, type KeyedStoreV2Like } from "./keyed_store_adapter";
-import { PersonaRecords, type LifecycleStore } from "./lifecycle_records";
-import { ProfileSnapshots, type ProfileWrite } from "./profile_snapshots";
-import { checkpointProjection, type ProjectionOutcome } from "./projection_recovery";
+import { PersonaRecords, type Guard, type Workspace, type LifecycleStore } from "./lifecycle_records";
+import { ProfileSnapshots } from "./profile_snapshots";
 
-export { MAX_COMMITTED_EVENTS } from "./effect_history";
-export { MAX_PENDING_RECEIPTS, type CommitEffectResult, type PrepareEffectResult } from "./effect_mutations";
-export type { LifecycleWriteResult } from "./profile_snapshots";
-
-export class PersonaStateStore {
-  private readonly records: PersonaRecords;
-  private readonly snapshots: ProfileSnapshots;
-  private readonly effects: EffectMutations;
-  private readonly now: () => number;
-
-  constructor(
-    store: LifecycleStore,
-    options: {
-      snapshotStore?: KeyedStoreV2Like<DraftSnapshot>;
-      queue?: KeyedAsyncQueue;
-      maxCasRetries?: number;
-      now?: () => number;
-      logger?: { warn: (message: string) => void };
-    } = {},
-  ) {
-    this.now = options.now ?? Date.now;
-    this.records = new PersonaRecords(store, options.queue, options.maxCasRetries);
-    this.snapshots = new ProfileSnapshots(this.records, options.snapshotStore ?? store, this.now, options.logger);
-    this.effects = new EffectMutations(new EffectHistory(store), this.now);
+export class PersonaStateStore extends PersonaRecords {
+  readonly history: EffectHistory;
+  readonly snapshots: ProfileSnapshots;
+  constructor(store: LifecycleStore) {
+    super(store);
+    this.history = new EffectHistory(store);
+    this.snapshots = new ProfileSnapshots(store);
   }
 
-  scopeKey(workspaceDir: string, agentId = "main"): string {
-    return buildWorkspaceScopeKey(workspaceDir, agentId);
-  }
-
-  async getRecord(
-    workspaceDir: string,
-    agentId = "main",
-  ): Promise<StoredPersonaRecordV2 | undefined> {
-    return this.records.get(this.scopeKey(workspaceDir, agentId));
-  }
-
-  async getDraftSnapshot(
-    workspaceDir: string,
-    agentId = "main",
-  ): Promise<DraftSnapshot | undefined> {
-    const record = await this.getRecord(workspaceDir, agentId);
-    return record ? this.snapshotForRecord(record) : undefined;
-  }
-
-  async snapshotForRecord(record: StoredPersonaRecordV2): Promise<DraftSnapshot | undefined> {
-    return this.snapshots.read(record);
-  }
-
-  async commitInitialization(params: ProfileWrite) {
-    return this.snapshots.write(params, "init");
-  }
-
-  async adoptLegacyRecord(params: ProfileWrite & { syncProfileMarkdown?: boolean }) {
-    return this.snapshots.write(params, "adopt");
-  }
-
-  async rebuildManagedRecord(params: ProfileWrite) {
-    return this.snapshots.write(params, "rebuild");
-  }
-
-  async prepareEffect(params: {
-    workspaceDir: string;
-    agentId?: string;
-    transitionEventId: string;
-    patch: unknown;
-    expectedRevision?: number;
-    receiptTtlMs?: number;
-  }): Promise<PrepareEffectResult> {
-    const id = readOptionalString(params.transitionEventId);
-    if (!id) return { status: "rejected", reason: "transition_event_id must be a non-empty string" };
-    const validation = validatePersonaPatchV1(params.patch);
-    if (!validation.ok) return { status: "rejected", reason: validation.reason };
-    const key = this.scopeKey(params.workspaceDir, params.agentId);
-    return this.records.mutate(key, (current) => this.effects.prepare(current, id, validation.digest, {
-      patch: validation.patch,
-      ttlMs: params.receiptTtlMs ?? DEFAULT_RECEIPT_TTL_MS,
-      expectedRevision: params.expectedRevision,
-    }));
-  }
-
-  async commitEffect(params: {
-    workspaceDir: string;
-    agentId?: string;
-    receiptId: string;
-    transitionEventId: string;
-    patchDigest: string;
-  }): Promise<CommitEffectResult> {
-    const receiptId = readOptionalString(params.receiptId);
-    const id = readOptionalString(params.transitionEventId);
-    const digest = readOptionalString(params.patchDigest);
-    if (!receiptId || !id || !digest) {
-      return { status: "rejected", reason: "receipt_id, transition_event_id, and patch_digest are required" };
+  /** The sole authority transition. The directory queue and a live invocation guard cover the final CAS. */
+  async accept(ws: Workspace, draft: WorkspaceDraft, recheck: Guard) {
+    const current = await this.get(ws.key);
+    if (draft.workspaceKey !== ws.key || draft.version !== 1 || draft.renderVersion !== 1 ||
+        draft.basis !== basis(current) || draft.expires <= Date.now()) throw new Error("Stale draft");
+    const prior = current?.projection_recovery.plan;
+    const legacy = current && legacyTargets(current);
+    const previousId = prior?.id ?? (legacy?.length ? "legacy:" + basis(current) : undefined);
+    if (hasPending(current) && (!draft.supersedes || draft.supersedes !== previousId ||
+        !["correct", "resolve"].includes(draft.kind))) throw new Error("Recover pending files first");
+    if (draft.supersedes && draft.supersedes !== previousId) throw new Error("Stale recovery decision");
+    if (current && legacy?.length) {
+      const selection = legacySelection(current, !!draft.retained?.includes("SOUL.md"));
+      if (draft.kind !== "resolve" || draft.targets.some(t => t.carried) ||
+          stamp(selection.targets) !== stamp(draft.targets.map(t => t.name)) ||
+          stamp(selection.retained) !== stamp(draft.retained ?? [])) throw new Error("Review all pending targets");
     }
-    const key = this.scopeKey(params.workspaceDir, params.agentId);
-    return this.records.mutate(key, (current) => this.effects.commit(current, id, digest, { receiptId }));
-  }
+    const same = draft.kind === "sync" || draft.kind === "resolve";
+    if (draft.revision !== (current?.revision ?? 0) + (same ? 0 : 1) ||
+        (same && (!current || stamp(current.contract) !== stamp(draft.contract)))) throw new Error("Invalid revision");
+    if (checkSampleBaseline(draft.sample, current)) throw new Error("Expired creative sample");
+    recheck();
+    const updated = same ? current!.updated_at : new Date().toISOString();
+    const plan = freezePlan(draft, updated);
+    const fresh = ["init", "rebuild", "adopt"].includes(draft.kind);
+    const next: StoredPersonaRecordV2 = {
+      version: 2, workspace_key: ws.key, workspace_dir: ws.dir, agent_id: ws.agent, managed: true,
+      revision: plan.revision, contract: draft.contract, created_at: current?.created_at ?? updated, updated_at: updated,
+      committed_events: current?.committed_events ?? {},
+      last_evolutions: fresh ? {} : { ...current?.last_evolutions },
+      recent_samples: draft.sample ? nextHistory(draft.sample, current) : current?.recent_samples,
+      snapshot_key: current?.snapshot_key,
+      projection_recovery: {
+        baseline: current?.projection_recovery.baseline,
+        identity_fields: current?.projection_recovery.identity_fields,
+        retained_soul: fresh ? undefined : current?.projection_recovery.retained_soul,
+        profile_synced_revision: current?.projection_recovery.profile_synced_revision ?? 0,
+        identity_synced_revision: current?.projection_recovery.identity_synced_revision ?? 0,
+        plan: plan.targets.length ? plan : undefined,
+        last_receipt: { id: draft.id, request: draft.request, kind: plan.kind, revision: plan.revision,
+          supersedes: plan.supersedes, retained: plan.retained },
+      },
+    };
 
-  async applyDirectEffect(params: {
-    workspaceDir: string;
-    agentId?: string;
-    transitionEventId: string;
-    patch: unknown;
-    patchDigest: string;
-  }): Promise<CommitEffectResult> {
-    const id = readOptionalString(params.transitionEventId);
-    const digest = readOptionalString(params.patchDigest);
-    if (!id || !digest) {
-      return { status: "rejected", reason: "transition_event_id and patch_digest are required" };
+    if (draft.decision?.name === "SOUL.md" && draft.decision.approved) {
+      next.projection_recovery.retained_soul = { approved: draft.decision.approved, actual: draft.decision.digest };
     }
-    const validation = validatePersonaPatchV1(params.patch);
-    if (!validation.ok) return { status: "rejected", reason: validation.reason };
-    if (validation.digest !== digest) return { status: "rejected", reason: "patch_digest_mismatch" };
-    const key = this.scopeKey(params.workspaceDir, params.agentId);
-    return this.records.mutate(key, (current) => this.effects.commit(current, id, digest, { patch: validation.patch }));
-  }
-
-  async checkpointProjection(record: StoredPersonaRecordV2, outcome: ProjectionOutcome): Promise<void> {
-    await this.records.mutate(record.workspace_key, (current) => ({
-      write: true, next: checkpointProjection(current, record.revision, outcome, this.now()), result: undefined,
-    }));
+    if (draft.effect) {
+      if (!current || await this.history.find(current, draft.effect.id)) throw new Error("Event already committed");
+      const { id, patch } = draft.effect;
+      const event = { domain: patch.type, revision: draft.revision, transition_event_id: id, patch_digest: computePatchDigest(patch) };
+      next.committed_events = await this.history.append(current, { ...event, committed_at: updated });
+      next.last_evolutions[patch.type] = { ...event, patch, applied_at: updated };
+    }
+    let staged: Awaited<ReturnType<ProfileSnapshots["stage"]>> | undefined;
+    if (fresh) {
+      const profile = plan.targets.find((t) => t.name === PROFILE);
+      const soul = plan.targets.find((t) => t.name === "SOUL.md");
+      staged = await this.snapshots.stage(ws.key, {
+        profile_text: profile && "text" in profile ? profile.text : "",
+        soul_text: soul && "text" in soul ? soul.text : "", memory_text: "", prose: draft.prose,
+      });
+      next.snapshot_key = staged.name;
+      if (draft.kind === "adopt" && !profile && draft.source) {
+        next.projection_recovery.profile_synced_revision = draft.revision;
+        next.projection_recovery.baseline = { [PROFILE]: draft.source };
+      }
+    }
+    let accepted: StoredPersonaRecordV2;
+    try {
+      accepted = await this.save(current, next, () => {
+        if (draft.expires <= Date.now()) throw new Error("Expired draft");
+        recheck();
+      });
+    } catch (error) {
+      await staged?.abandon(current).catch(() => undefined);
+      throw error;
+    }
+    if (fresh) await this.snapshots.retire(accepted, current?.snapshot_key).catch(() => undefined);
+    return accepted;
   }
 }

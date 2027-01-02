@@ -1,7 +1,72 @@
 # Changelog
 
-## [2.1.0] - Unreleased
+## [4.0.5] - Unreleased
 
+- Let the current owner ask for exact lines from a pending character. The interview tool reads character material on demand and leaves private file previews, owner answers and adoption state separate.
+- Label first-time and rebuild comparisons explicitly. Use the same review status in the draft and the file comparison.
+
+## [4.0.4] - Local validation
+
+- Resume an incomplete interview at the earliest unanswered question after an edit. Keep an explicit choice about optional personal details when the last preference is reused or cleared.
+- Validate incoming preferences before saving them. Combine early answers by dimension and keep the latest explicit value for each one.
+
+## [4.0.3] - Local validation
+
+- Use the same interview fields for initial choices and targeted revisions. Keep creative traits in `character_details` and reserve `regenerate` for a fresh rendering of unchanged choices.
+- Validate the selected occupation before review, presentation and adoption. A repair retains the previous candidate and the updated choices. Never substitute a different occupation when publishing.
+
+## [4.0.2] - Local validation
+
+- Accept language metadata on single interview answers and ignore empty optional fields without skipping the personal details question. Report an invalid step or answer separately from a stale request.
+
+## [4.0.1] - Local validation
+
+- Present each review item separately and label voice examples with the same cues as the final SOUL document. Preserve the wording and punctuation of each example.
+- Keep completed interview answers when the host cannot verify a displayed draft. Skip generation in this case and keep existing previews readable.
+
+## [4.0.0] - Local validation
+
+- Collect several answers together while retaining the original MBTI and preference interview. Show the draft automatically. Adopt only a version already presented in the original private conversation.
+- Resume an unavailable quality review on the retained candidate, preserve independent USER preferences and publish PROFILE after prerequisite writes.
+- Record lasting decisions with `persona_apply_change` and an observed revision. Retire approval commands and proposal tickets. See the [upgrade guide](docs/release-and-install.md).
+
+## [3.0.6]
+
+- Paginate long WebChat replies by UTF-16 length, leaving room for notices, actionable page links and owner commands. Keep surrogate pairs intact and show the same input boundaries on preview and subsequent pages.
+
+## [3.0.5] - Unreleased
+
+- Carry the selected interview language into generation and approval replies. Ask the agent to report the outcome without narrating tool calls or repeating internal IDs. The one-time approval and the separate save, sync and host status checks are unchanged.
+
+## [3.0.4] - Unreleased
+
+- Ignore commented profile sections and inline notes before parsing. Reject ambiguous comment boundaries and duplicate fields across bullet and fenced YAML declarations.
+- Keep malformed source text out of parser diagnostics. Document the 1 MiB per-file limit for the shared profile and identity files.
+
+## [3.0.3] - Unreleased
+
+- Check the effective tool profile and its `alsoAllow` entries before paid generation. Keep preview-only generation and reuse reviewed candidates when the required commit tool becomes available.
+
+## [3.0.2] - Unreleased
+
+- Explain interview visibility to the host and the scope of the creative request budget before users provide personal details.
+- Check that the three generated identity fields are writable and have space for their minimum values before generation.
+- Retain the newest complete list entries when a current-facts projection reaches its budget.
+
+## [3.0.1] - Unreleased
+
+- Check actual identity and USER merges before paid generation. Keep completed candidates when timeouts change.
+- Offer a private review of unfinished v2 files when the old approval cannot be verified. Preserve existing MEMORY and USER on this route.
+- Derive lasting prompt details from the current profile, with city-scoped housing.
+- Replace language-based interception with owner commands, a scoped interview and independent creative and file approvals.
+- Render four workspace targets locally. Preserve unowned fields and leave ordinary memory and images alone.
+- Limit generation and review to a combined four calls. Add bilingual creative material, short-lived previews and explicit degraded-review warnings.
+- Keep retained v2 records and approved recovery work. Stage exact, recoverable projections and require approval for durable changes.
+- Remove automatic cross-plugin callbacks, full-file tool inputs and direct RPC writes. The bundled Skill guides the installed plugin.
+
+### Historical 2.1 development notes superseded by 3.0
+
+- Hardened deterministic draft validation (`profile_validation.ts`, `quality_gate.ts`), Step 8 drafting directives, and optional utility-model review to reject time-of-day-locked `base_environment` cues, `"A或B"` / bare summer-only `default_home_style` drafts, raw `support_reception_mode` leakage in `Constraint Rules`, and `USER.md` scalar/preference duplication in `MEMORY.md` `## 4. Stable Shared Context`; also normalized legacy `Area/City (GMT+8)` user timezones to bare IANA identifiers during interview seeding and Step 7 updates.
 - Signal active interview runs to co-installed scene plugins, including interviews started by `/persona init`. The in-process signal contains only the run ID and is cleared at turn end.
 - Keep replies about current activity focused on the interview step and defer photos during the interview.
 

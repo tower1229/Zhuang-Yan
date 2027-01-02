@@ -1,470 +1,244 @@
-import { completeInterview, withSample } from "./helpers/interview.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { createRequire } from "node:module";
+import { fixture } from "./helpers/runtime-fixture.mjs";
+import { extractIdentityFields } from "../dist/src/profile/identity_card.js";
 
-const require = createRequire(import.meta.url);
-const { registerPersonaV2Plugin } = require("../dist/src/runtime/register_persona_plugin.js");
-const { createInMemoryKeyedStoreV2 } = require("../dist/src/storage/keyed_store_adapter.js");
-const { computePatchDigest } = require("../dist/src/contracts/patch_validator.js");
-const { buildValidDraftFiles } = await import("./helpers/persona-draft-fixture.mjs");
+const changes = [
+  { type: "relocation", city: "杭州", timezone: "Asia/Shanghai" },
+  { type: "career_change", occupation_style: "独立视觉策展人" },
+  { type: "durable_rhythm_change", windows: {
+    sleep: { start: "01:00", end: "09:00" }, work_or_study: [{ start: "10:00", end: "18:00" }],
+    exercise: { start: "18:30", end: "19:30" }, errands: { start: "16:00", end: "17:00" },
+  } },
+  { type: "appearance_style_shift", default_home_style: "  米白色华夫格家居套装  ",
+    default_outing_style: "浅杏色风衣配直筒牛仔裤", default_exercise_style: "燕麦色针织运动背心",
+    aesthetic_bias: "暖阳自然胶片感", style_constraints_add: [" 避免沉闷全黑 ", "避免沉闷全黑", "保留自然材质"] },
+  { type: "living_environment_change", base_environment: "带南向阳台的顶层复式公寓",
+    common_zones_add: ["阳台阳光房", "阳台阳光房"], plausible_locations_add: ["社区花店", "西湖边咖啡馆"] },
+  { type: "durable_habit_change", long_term_habits_add: ["每晚睡前记录三句手账", "每晚睡前记录三句手账"],
+    durable_commitments_add: ["每周日给阳台绿植换水"], important_non_temporal_facts_add: ["最近入手了一台胶片旁轴相机"],
+    plausible_activities_add: ["在阳台冲洗胶片笔记"] },
+];
+const proposal = (patch, revision = 1, id = patch.type) =>
+  ({ transition_event_id: id, expected_revision: revision, patch });
 
-function createMockPluginApi(workspaceDir) {
-  const hooks = [];
-  const gatewayMethods = new Map();
-  const toolFactories = [];
-  const warnings = [];
-  const api = {
-    pluginConfig: {},
-    config: { agents: { defaults: { workspace: workspaceDir } } },
-    logger: {
-      info() {},
-      debug() {},
-      warn(msg) {
-        warnings.push(String(msg));
-      },
-    },
-    runtime: {},
-    session: { state: { registerSessionExtension() {} } },
-    registerGatewayMethod(name, handler, meta) {
-      gatewayMethods.set(name, { handler, meta });
-    },
-    registerCommand() {},
-    registerTool(factory) {
-      toolFactories.push(factory);
-    },
-    on(name, handler, opts) {
-      hooks.push({ name, handler, opts });
-    },
-  };
-  return { api, hooks, gatewayMethods, toolFactories, warnings };
-}
-
-async function seedManagedWorkspace(toolFactories, workspaceDir) {
-  const tools = toolFactories[0]({ workspaceDir, agentId: "main", sessionKey: "agent:main:test" });
-  const commit = tools.find((t) => t.name === "persona_commit_initialization");
-  const files = withSample(buildValidDraftFiles(), await completeInterview(tools));
-  const res = await commit.execute("seed-1", {
-    profile: files["persona/PERSONA_PROFILE.md"],
-    projections: {
-      soul: files["SOUL.md"],
-      memory: files["MEMORY.md"],
-      identity: files["IDENTITY.md"],
-      user: files["USER.md"],
+async function rpc(app, name, params, valid = true) {
+  let output;
+  await app.rpc.get("persona." + name)({
+    params: { agentId: "main", ...params },
+    respond(ok, result, error) {
+      output = { ok, result, error };
     },
   });
-  assert.equal(res.details.ok, true, JSON.stringify(res.details));
-  assert.equal(res.details.revision, 1);
+  assert.equal(output.ok, valid, JSON.stringify(output));
+  return valid ? output.result : output.error;
 }
 
-test("Gateway RPC handles all 6 closed patches, idempotency, guards, and unlocked MEMORY/IDENTITY coexistence", async () => {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-rpc-"));
-  try {
-    const { api, gatewayMethods, toolFactories } = createMockPluginApi(workspaceDir);
-    const runtime = registerPersonaV2Plugin(api, {
-      lifecycleStore: createInMemoryKeyedStoreV2(),
-      interviewStore: createInMemoryKeyedStoreV2(),
-    });
-    assert.equal(gatewayMethods.get("persona.contract.get")?.meta.scope, "operator.read");
-    assert.equal(gatewayMethods.get("persona.effect.prepare")?.meta.scope, "operator.write");
-    assert.equal(gatewayMethods.get("persona.effect.commit")?.meta.scope, "operator.write");
+test("direct changes commit once across all six domains without a producer or an approval hook", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  await app.initialize();
+  const read = name => fs.readFileSync(file(name), "utf8");
+  const other = ["USER.md", "SOUL.md", "MEMORY.md"];
+  fs.writeFileSync(file("MEMORY.md"), "EXTERNAL_MEMORY");
+  fs.appendFileSync(file("IDENTITY.md"), "\n- Avatar: EXTERNAL_AVATAR\n");
+  const before = other.map(read);
+  assert.equal(app.hooks.has("after_tool_call"), false);
+  assert.deepEqual((await rpc(app, "contract.get")).capabilities.allowed_change_types, changes.map(c => c.type));
+  for (const [i, patch] of changes.entries()) {
+    const revision = i + 1;
+    const input = proposal(patch, revision);
+    const card = read("IDENTITY.md");
+    assert.equal((await rpc(app, "effect.prepare", input)).status, "retired");
+    assert.equal((await rpc(app, "effect.commit", input)).status, "retired");
+    assert.equal((await app.record()).revision, revision);
+    const request = { expected_revision: revision, patch };
+    const applied = await app.execute("persona_apply_change", request);
+    assert.equal(applied.synchronized, true, JSON.stringify(applied));
+    assert.equal(applied.revision, revision + 1);
+    assert.equal((await app.execute("persona_apply_change", request)).idempotent, true);
+    const current = await app.record();
+    assert.equal(current.revision, revision + 1);
+    assert.ok(current.last_evolutions[patch.type].patch_digest);
+    assert.deepEqual(other.map(read), before);
+    assert.match(read("IDENTITY.md"), /EXTERNAL_AVATAR/);
+    if (i) assert.equal(read("IDENTITY.md"), card);
+    else {
+      assert.equal(extractIdentityFields(read("IDENTITY.md")).city, "杭州");
+      assert.notEqual(current.contract.identity.home_city_id, current.contract.identity.base_environment_city_id);
+    }
+  }
+  const { contract } = await app.record();
+  assert.equal(contract.identity.home_city_id, contract.identity.base_environment_city_id);
+  assert.equal(contract.identity.occupation_style, "独立视觉策展人");
+  assert.equal(contract.appearance.default_home_style, "米白色华夫格家居套装");
+  assert.equal(contract.memory.long_term_habits.filter(v => v === "每晚睡前记录三句手账").length, 1);
+  assert.equal(app.calls.length, 2);
+});
 
-    await seedManagedWorkspace(toolFactories, workspaceDir);
+test("old proposals, receipts and stale writes cannot take effect", async t => {
+  const { boot } = fixture(t);
+  const app = boot();
+  const saved = await app.initialize();
+  for (const payload of [proposal(changes[1]), { draft_id: "old" }, { confirmed: true }, { patch: changes[0] }]) {
+    assert.equal((await app.execute("persona_apply_change", payload)).ok, false);
+  }
+  assert.equal(app.tools.some(t => t.name === "persona_propose_change"), false);
+  assert.deepEqual(await app.record(), saved);
+  const update = { expected_revision: 1, patch: changes[1] };
+  assert.equal((await app.execute("persona_apply_change", update)).revision, 2);
+  app.dispose();
+  const restarted = boot();
+  assert.equal((await restarted.execute("persona_apply_change", update)).idempotent, true);
+  assert.equal((await restarted.execute("persona_apply_change", { ...update, patch: changes[3] })).status, "stale_revision");
+  assert.equal((await restarted.execute("persona_apply_change", { ...update, expected_revision: 2 })).status, "unchanged");
+  assert.equal((await restarted.record()).revision, 2);
+});
 
-    // Mutate IDENTITY.md (Stella-Selfie Avatar:) and MEMORY.md (OpenClaw runtime)
-    const idPath = path.join(workspaceDir, "IDENTITY.md");
-    fs.writeFileSync(
-      idPath,
-      fs.readFileSync(idPath, "utf8") + "- Avatar: avatars/live.png\n- AvatarsDir: avatars/\n",
-      "utf8",
-    );
-    fs.appendFileSync(path.join(workspaceDir, "MEMORY.md"), "\n- Unlocked runtime memory\n", "utf8");
+test("concurrent changes for the same observed revision cannot silently rebase", async t => {
+  const { boot } = fixture(t);
+  const first = boot();
+  await first.initialize();
+  const second = boot({ context: { sessionId: "alternate" } });
+  const results = await Promise.all([first, second].map((app, i) =>
+    app.execute("persona_apply_change", { expected_revision: 1, patch: changes[i ? 1 : 3] })));
+  assert.equal(results.filter(r => r.committed).length, 1);
+  assert.equal(results.filter(r => r.status === "stale_revision").length, 1);
+  assert.equal((await first.record()).revision, 2);
+  assert.equal((await second.record()).revision, 2);
+});
 
-    const got1 = await runtime.rpcHandlers.handleContractGet({ workspaceDir });
-    assert.equal(got1.managed, true);
-    assert.equal(got1.revision, 1);
-    assert.deepEqual(got1.capabilities.transports, ["after_tool_call", "gateway_rpc"]);
-    assert.equal(got1.capabilities.after_tool_call_protocol, "after_tool_call_v2");
-    assert.deepEqual(got1.capabilities.allowed_change_types, [
-      "relocation",
-      "career_change",
-      "durable_rhythm_change",
-      "appearance_style_shift",
-      "living_environment_change",
-      "durable_habit_change",
-    ]);
+test("RPC stays scoped and exposes capabilities and revision without reading or exporting private files", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  fs.mkdirSync(file("persona"));
+  fs.writeFileSync(file("persona/PERSONA_PROFILE.md"), "PRIVATE_METADATA");
+  const status = await rpc(app, "contract.get");
+  assert.equal(status.managed, false);
+  assert.equal(status.revision, 0);
+  assert.equal(status.contract, undefined);
+  assert.doesNotMatch(JSON.stringify(status), /PRIVATE_METADATA/);
+  assert.equal((await rpc(app, "effect.prepare", proposal(changes[0]))).status, "retired");
+  for (const input of [{ agentId: "" }, { agentId: undefined }, { workspaceDir: file("persona") }]) {
+    assert.equal((await rpc(app, "contract.get", input, false)).code, "INVALID_REQUEST");
+  }
+  assert.equal((await rpc(app, "effect.commit", { receipt_id: "forged" })).status, "retired");
+  assert.equal(app.calls.length, 0);
+});
 
-    // 1. relocation
-    const prep1 = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-reloc-1",
-      patch: { type: "relocation", city: "杭州", timezone: "Asia/Shanghai" },
-    });
-    assert.equal(prep1.status, "prepared");
-    const commit1 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep1.receipt_id,
-      transition_event_id: "rpc-reloc-1",
-      patch_digest: prep1.patch_digest,
-    });
-    assert.equal(commit1.status, "committed");
-    assert.equal(commit1.revision, 2);
-    assert.match(fs.readFileSync(idPath, "utf8"), /^- City: 杭州$/m);
-    assert.match(fs.readFileSync(idPath, "utf8"), /^- Avatar: avatars\/live\.png$/m);
+test("the direct change tool advertises only durable contract fields, no cross-plugin activity", t => {
+  const app = fixture(t).boot();
+  const schema = app.tools.find(t => t.name === "persona_apply_change").parameters.properties.patch;
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ["type"]);
+  for (const change of changes) {
+    assert.ok(schema.properties.type.enum.includes(change.type));
+    for (const key of Object.keys(change)) assert.ok(schema.properties[key], key);
+  }
+  assert.equal(schema.properties.action, undefined);
+});
 
-    // Idempotent retry
-    const retry1 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep1.receipt_id,
-      transition_event_id: "rpc-reloc-1",
-      patch_digest: prep1.patch_digest,
+test("the private prompt follows the current contract across moves, returns, removals and partial edits", async t => {
+  const { boot, ctx } = fixture(t);
+  const app = boot();
+  await app.initialize();
+  const prompt = async () => {
+    const view = await app.hooks.get("before_prompt_build")({}, {
+      ...ctx, runId: crypto.randomUUID(), trigger: "user",
+      memoryAudience: { kind: "owner-private", agentId: "main" }, assertMemoryAudienceCurrent() {},
     });
-    assert.equal(retry1.status, "committed");
-    assert.equal(retry1.idempotent, true);
-    assert.equal(retry1.revision, 2);
+    assert.doesNotMatch(view.prependSystemContext, /Current confirmed profile details|南向阳台|北窗小院/);
+    return view.prependContext ?? "";
+  };
+  async function change(patch) {
+    const rev = (await app.record()).revision;
+    const result = await app.execute("persona_apply_change", { expected_revision: rev, patch });
+    assert.equal(result.synchronized, true, JSON.stringify(result));
+  }
+  await change({ type: "living_environment_change", base_environment: "南向阳台", common_zones_add: ["无锡旧居花园"] });
+  assert.match(await prompt(), /南向阳台/);
+  await change(changes[0]);
+  assert.match(await prompt(), /杭州/);
+  assert.doesNotMatch(await prompt(), /南向阳台|无锡旧居花园/);
+  await change({ type: "relocation", city: "无锡" });
+  assert.match(await prompt(), /南向阳台/);
+  await change(changes[0]);
+  await change({ type: "living_environment_change", base_environment: "北窗小院" });
+  assert.match(await prompt(), /北窗小院/);
+  assert.doesNotMatch(await prompt(), /南向阳台|无锡旧居花园/);
 
-    // 2. career_change
-    const prep2 = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-career-1",
-      patch: { type: "career_change", occupation_style: "独立视觉策展人" },
-    });
-    const commit2 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep2.receipt_id,
-      transition_event_id: "rpc-career-1",
-      patch_digest: prep2.patch_digest,
-    });
-    assert.equal(commit2.revision, 3);
-    assert.equal(commit2.contract.identity.occupation_style, "独立视觉策展人");
+  await change({ type: "appearance_style_shift", default_home_style: "卡其色亚麻衫" });
+  await change({ type: "appearance_style_shift", default_outing_style: "深蓝短风衣" });
+  await change({ type: "durable_habit_change", long_term_habits_add: ["养水仙", "手写书签"] });
+  await change({ type: "durable_habit_change", long_term_habits_remove: ["养水仙"] });
+  const view = await prompt();
+  for (const fact of ["北窗小院", "卡其色亚麻衫", "深蓝短风衣", "手写书签"]) assert.ok(view.includes(fact), fact);
+  assert.doesNotMatch(view, /养水仙|_add|_remove|transition_event_id/);
 
-    // 3. durable_rhythm_change (including exercise & errands)
-    const prep3 = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-rhythm-1",
-      patch: {
-        type: "durable_rhythm_change",
-        windows: {
-          sleep: { start: "01:00", end: "09:00" },
-          work_or_study: [{ start: "10:00", end: "18:00" }],
-          exercise: { start: "18:30", end: "19:30" },
-          errands: { start: "16:00", end: "17:00" },
-        },
-      },
-    });
-    const commit3 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep3.receipt_id,
-      transition_event_id: "rpc-rhythm-1",
-      patch_digest: prep3.patch_digest,
-    });
-    assert.equal(commit3.revision, 4);
+  const longHabits = ["A", "B", "C", "D"].map(ch => ch.repeat(1024));
+  await change({ type: "durable_habit_change", long_term_habits_add: longHabits });
+  const limited = await prompt();
+  assert.ok(limited.includes(longHabits.at(-1)), "keep the newest complete item when the full array exceeds budget");
+  assert.ok(limited.includes("北窗小院"), "retain the current location");
+  assert.doesNotMatch(limited, /南向阳台/);
+});
 
-    // 4. appearance_style_shift
-    const prep4 = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-appearance-1",
-      patch: {
-        type: "appearance_style_shift",
-        default_home_style: "  米白色华夫格家居套装  ",
-        default_outing_style: "浅杏色风衣配直筒牛仔裤",
-        default_exercise_style: "燕麦色针织运动背心",
-        aesthetic_bias: "暖阳自然胶片感",
-        style_constraints_add: [" 避免沉闷全黑 ", "避免沉闷全黑", "保留自然材质"],
-        style_constraints_remove: ["保持清爽松弛与自然质感，不堆砌夸张装饰"],
-      },
-    });
-    assert.equal(prep4.status, "prepared");
-    const commit4 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep4.receipt_id,
-      transition_event_id: "rpc-appearance-1",
-      patch_digest: prep4.patch_digest,
-    });
-    assert.equal(commit4.status, "committed");
-    assert.equal(commit4.revision, 5);
-    assert.equal(commit4.contract.appearance.default_home_style, "米白色华夫格家居套装");
-    assert.equal(commit4.contract.soul.aesthetic_bias, "暖阳自然胶片感");
-    assert.equal(commit4.contract.rich.aesthetic_bias, "暖阳自然胶片感");
-    assert.deepEqual(commit4.contract.appearance.style_constraints, ["避免沉闷全黑", "保留自然材质"]);
-
-    // 5. living_environment_change
-    const prep5 = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-env-1",
-      patch: {
-        type: "living_environment_change",
-        base_environment: "带南向阳台的顶层复式公寓",
-        common_zones_add: ["阳台阳光房", "阳台阳光房"],
-        common_zones_remove: ["河畔公园步道"],
-        plausible_locations_add: ["社区花店", "西湖边咖啡馆"],
-      },
-    });
-    assert.equal(prep5.status, "prepared");
-    const commit5 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep5.receipt_id,
-      transition_event_id: "rpc-env-1",
-      patch_digest: prep5.patch_digest,
-    });
-    assert.equal(commit5.status, "committed");
-    assert.equal(commit5.revision, 6);
-    assert.equal(commit5.contract.identity.base_environment, "带南向阳台的顶层复式公寓");
-    assert.ok(commit5.contract.identity.common_zones.includes("阳台阳光房"));
-    assert.ok(!commit5.contract.identity.common_zones.includes("河畔公园步道"));
-    assert.ok(commit5.contract.scene.plausible_locations.includes("西湖边咖啡馆"));
-
-    // 6. durable_habit_change
-    const prep6 = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-habit-1",
-      patch: {
-        type: "durable_habit_change",
-        long_term_habits_add: ["每晚睡前记录三句手账", "每晚睡前记录三句手账"],
-        long_term_habits_remove: ["傍晚合上画本出门走二十分钟"],
-        durable_commitments_add: ["每周日给阳台绿植换水"],
-        important_non_temporal_facts_add: ["最近入手了一台胶片旁轴相机"],
-        plausible_activities_add: ["在阳台冲洗胶片笔记"],
-      },
-    });
-    assert.equal(prep6.status, "prepared");
-    const commit6 = await runtime.rpcHandlers.handleEffectCommit({
-      workspaceDir,
-      receipt_id: prep6.receipt_id,
-      transition_event_id: "rpc-habit-1",
-      patch_digest: prep6.patch_digest,
-    });
-    assert.equal(commit6.status, "committed");
-    assert.equal(commit6.revision, 7);
-    assert.ok(commit6.contract.memory.long_term_habits.includes("每晚睡前记录三句手账"));
-    assert.ok(!commit6.contract.memory.long_term_habits.includes("傍晚合上画本出门走二十分钟"));
-    assert.ok(commit6.contract.memory.durable_commitments.includes("每周日给阳台绿植换水"));
-    assert.ok(commit6.contract.memory.important_non_temporal_facts.includes("最近入手了一台胶片旁轴相机"));
-    assert.ok(commit6.contract.scene.plausible_activities.includes("在阳台冲洗胶片笔记"));
-
-    // Verify IDENTITY.md Avatar: and MEMORY.md remained untouched across all 6 domains
-    assert.match(fs.readFileSync(idPath, "utf8"), /^- Avatar: avatars\/live\.png$/m);
-    assert.match(fs.readFileSync(path.join(workspaceDir, "MEMORY.md"), "utf8"), /Unlocked runtime memory/);
-
-    // Verify PERSONA_PROFILE.md exported the new fields
-    const exportedProfile = fs.readFileSync(path.join(workspaceDir, "persona", "PERSONA_PROFILE.md"), "utf8");
-    assert.match(exportedProfile, /米白色华夫格家居套装/);
-    assert.match(exportedProfile, /带南向阳台的顶层复式公寓/);
-    assert.match(exportedProfile, /每晚睡前记录三句手账/);
-
-    // Reject unknown patch type
-    const badPatch = await runtime.rpcHandlers.handleEffectPrepare({
-      workspaceDir,
-      transition_event_id: "rpc-bad-1",
-      patch: { type: "mbti_rewrite", mbti: "ESTJ" },
-    });
-    assert.equal(badPatch.status, "rejected");
-  } finally {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+test("manual PROFILE conflicts suppress only unverified facts, independent USER preferences remain live", async t => {
+  const { boot, file, ctx } = fixture(t);
+  const app = boot();
+  await app.initialize();
+  const profile = file("persona/PERSONA_PROFILE.md");
+  const prompt = async () => (await app.hooks.get("before_prompt_build")({}, {
+    ...ctx, runId: crypto.randomUUID(), trigger: "user", memoryAudience: { kind: "owner-private", agentId: "main" },
+    assertMemoryAudienceCurrent() {},
+  })).prependContext;
+  const career = "CURRENT_CAREER";
+  const change = async (revision, patch) => app.execute("persona_apply_change", { expected_revision: revision, patch });
+  assert.equal((await change(1, { type: "career_change", occupation_style: career })).revision, 2);
+  assert.equal((await change(2, { type: "appearance_style_shift", default_home_style: "CURRENT_HOME_STYLE" })).revision, 3);
+  const original = fs.readFileSync(profile, "utf8");
+  assert.match(await prompt(), /CURRENT_CAREER/);
+  fs.writeFileSync(profile, original + "\n<!-- Local note -->\n");
+  assert.match(await prompt(), /CURRENT_CAREER/);
+  const edited = original.replaceAll(career, "MANUAL_CAREER");
+  fs.writeFileSync(profile, edited);
+  const text = await prompt();
+  assert.doesNotMatch(text, /CURRENT_CAREER/);
+  assert.match(text, /CURRENT_HOME_STYLE/);
+  assert.match(text, /PERSONA_INTERACTION_V1/);
+  assert.equal(fs.readFileSync(profile, "utf8"), edited);
+  assert.equal((await change(3, { type: "career_change", occupation_style: "OVERWRITE" })).code, "workspace_changed");
+  assert.equal(fs.readFileSync(profile, "utf8"), edited);
+  for (const bytes of ["malformed", new Uint8Array([255]), undefined]) {
+    if (bytes) fs.writeFileSync(profile, bytes);
+    else fs.unlinkSync(profile);
+    const current = await prompt();
+    assert.doesNotMatch(current, /CURRENT_/);
+    assert.match(current, /PERSONA_INTERACTION_V1/);
   }
 });
 
-test("after_tool_call hook (matcher: timeline_transition) evolves all 6 domains, handles text fallback, digest mismatch, idempotency, and silent skips", async () => {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-atc-"));
-  try {
-    const { api, hooks, toolFactories, warnings } = createMockPluginApi(workspaceDir);
-    const runtime = registerPersonaV2Plugin(api, {
-      lifecycleStore: createInMemoryKeyedStoreV2(),
-      interviewStore: createInMemoryKeyedStoreV2(),
-    });
-
-    const atcHook = hooks.find((h) => h.name === "after_tool_call");
-    assert.ok(atcHook, "after_tool_call hook must be registered");
-    assert.deepEqual(atcHook.opts?.matcher, ["timeline_transition"]);
-
-    const makeEvent = (id, patch, { digest, useTextFallback = false, error } = {}) => {
-      const payload = {
-        ok: true,
-        trace_id: `tlt-${id}`,
-        transition: {
-          event_id: id,
-          requires_persona_update: true,
-          persona_patch: patch,
-          persona_patch_digest: digest ?? computePatchDigest(patch),
-          persona_effect: {
-            protocol: "after_tool_call_v2",
-            transition_event_id: id,
-            patch,
-            patch_digest: digest ?? computePatchDigest(patch),
-            workspace_dir: workspaceDir,
-            agent_id: "main",
-          },
-        },
-      };
-      return {
-        toolName: "timeline_transition",
-        error,
-        result: useTextFallback
-          ? { content: [{ type: "text", text: JSON.stringify(payload) }] }
-          : { content: [{ type: "text", text: JSON.stringify(payload) }], details: payload },
-      };
-    };
-
-    // Unmanaged workspace: silent skip, zero warnings
-    await atcHook.handler(makeEvent("atc-unmanaged", { type: "relocation", city: "北京" }), { agentId: "main" });
-    assert.equal(warnings.length, 0);
-
-    await seedManagedWorkspace(toolFactories, workspaceDir);
-
-    // Ignore unrelated results even if the host forwards them to this handler.
-    const unbound = makeEvent("different-tool", { type: "relocation", city: "武汉" });
-    await atcHook.handler({ ...unbound, toolName: "other_tool" }, { agentId: "main" });
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir)).revision, 1);
-
-    // 1. relocation via details
-    await atcHook.handler(
-      makeEvent("atc-reloc-1", { type: "relocation", city: "杭州", timezone: "Asia/Shanghai" }),
-      { agentId: "main" },
-    );
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 2);
-    assert.match(fs.readFileSync(path.join(workspaceDir, "IDENTITY.md"), "utf8"), /^- City: 杭州$/m);
-
-    // Idempotent duplicate firing
-    await atcHook.handler(
-      makeEvent("atc-reloc-1", { type: "relocation", city: "杭州", timezone: "Asia/Shanghai" }),
-      { agentId: "main" },
-    );
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 2);
-
-    // 2. career_change via content[0].text fallback
-    await atcHook.handler(
-      makeEvent("atc-career-1", { type: "career_change", occupation_style: "独立纪录片剪辑师" }, { useTextFallback: true }),
-      { agentId: "main" },
-    );
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 3);
-
-    // 3. durable_rhythm_change
-    await atcHook.handler(
-      makeEvent("atc-rhythm-1", {
-        type: "durable_rhythm_change",
-        windows: { sleep: { start: "01:00", end: "09:00" }, exercise: { start: "07:30", end: "08:15" } },
-      }),
-      { agentId: "main" },
-    );
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 4);
-
-    // Protect IDENTITY.md Avatar: and MEMORY.md before firing the 3 new domains
-    const idPath = path.join(workspaceDir, "IDENTITY.md");
-    fs.writeFileSync(
-      idPath,
-      fs.readFileSync(idPath, "utf8") + "- Avatar: avatars/stella-atc.png\n",
-      "utf8",
-    );
-    const memPath = path.join(workspaceDir, "MEMORY.md");
-    fs.appendFileSync(memPath, "\n- Unlocked ATC memory\n", "utf8");
-    const memBefore = fs.readFileSync(memPath, "utf8");
-    const idBefore = fs.readFileSync(idPath, "utf8");
-
-    // 4. appearance_style_shift via after_tool_call + idempotent replay
-    const appearancePatch = {
-      type: "appearance_style_shift",
-      default_home_style: "奶油色针织家居服",
-      aesthetic_bias: "胶片暖阳复古风",
-      style_constraints_add: ["偏爱低饱和色系"],
-    };
-    await atcHook.handler(makeEvent("atc-appearance-1", appearancePatch), { agentId: "main" });
-    await atcHook.handler(makeEvent("atc-appearance-1", appearancePatch), { agentId: "main" });
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 5);
-
-    // 5. living_environment_change via after_tool_call
-    const envPatch = {
-      type: "living_environment_change",
-      base_environment: "运河边带露台的阳光工作室",
-      common_zones_add: ["露台茶席"],
-      plausible_locations_add: ["运河书店"],
-    };
-    await atcHook.handler(makeEvent("atc-env-1", envPatch), { agentId: "main" });
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 6);
-
-    // 6. durable_habit_change via after_tool_call
-    const habitPatch = {
-      type: "durable_habit_change",
-      long_term_habits_add: ["早晨八点手冲耶加雪菲"],
-      durable_commitments_add: ["每月整理一次速写本"],
-      important_non_temporal_facts_add: ["养了一盆琴叶榕"],
-      plausible_activities_add: ["给琴叶榕擦叶子"],
-    };
-    await atcHook.handler(makeEvent("atc-habit-1", habitPatch), { agentId: "main" });
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 7);
-
-    // Neither IDENTITY.md nor MEMORY.md was touched by the 3 new domains
-    assert.equal(fs.readFileSync(idPath, "utf8"), idBefore);
-    assert.equal(fs.readFileSync(memPath, "utf8"), memBefore);
-    const syncedProfile = fs.readFileSync(path.join(workspaceDir, "persona", "PERSONA_PROFILE.md"), "utf8");
-    assert.match(syncedProfile, /奶油色针织家居服/);
-    assert.match(syncedProfile, /运河边带露台的阳光工作室/);
-    assert.match(syncedProfile, /早晨八点手冲耶加雪菲/);
-
-    // Tampered digest rejected with warn, never throws
-    await atcHook.handler(
-      makeEvent("atc-tampered", { type: "relocation", city: "深圳" }, { digest: "sha256:0000" }),
-      { agentId: "main" },
-    );
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 7);
-    assert.ok(warnings.some((w) => /patch_digest mismatch/.test(w)));
-
-    const current = await runtime.stateStore.getRecord(workspaceDir);
-    await atcHook.handler(makeEvent("atc-required", {
-      type: "living_environment_change",
-      common_zones_remove: current.contract.identity.common_zones,
-    }), { agentId: "main" });
-    await atcHook.handler(makeEvent("atc-invalid", {
-      type: "relocation", city: "南京", avatar: "unused.png",
-    }), { agentId: "main" });
-    assert.ok(warnings.some((warning) => /common_zones/.test(warning)));
-    assert.ok(warnings.some((warning) => /unsupported fields/.test(warning)));
-    assert.deepEqual(await runtime.stateStore.getRecord(workspaceDir), current);
-    assert.equal(fs.readFileSync(idPath, "utf8"), idBefore);
-
-    // event.error silently skipped
-    await atcHook.handler(
-      makeEvent("atc-err", { type: "relocation", city: "广州" }, { error: "tool failed" }),
-      { agentId: "main" },
-    );
-    assert.equal((await runtime.stateStore.getRecord(workspaceDir, "main")).revision, 7);
-  } finally {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+test("status can compare a specific proposal without creating a transaction or publishing any change", async t => {
+  const { boot, file } = fixture(t);
+  const app = boot();
+  await app.initialize();
+  const current = await app.record();
+  const profile = file("persona/PERSONA_PROFILE.md");
+  const initial = fs.readFileSync(profile);
+  const count = app.calls.length;
+  for (const patch of changes) {
+    const result = await app.execute("persona_lifecycle_status", { patch });
+    assert.equal(result.revision, 1);
+    assert.ok(result.changes.length > 0);
+    assert.equal(result.targets.includes("IDENTITY.md"), patch.type === "relocation");
+    assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+    assert.deepEqual(await app.record(), current);
+    assert.equal(await app.session(), undefined);
   }
-});
-
-test("persona.contract.get falls back to disk PERSONA_PROFILE.md when unmanaged and null when missing", async () => {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-fallback-"));
-  try {
-    const { api } = createMockPluginApi(workspaceDir);
-    const runtime = registerPersonaV2Plugin(api, {
-      lifecycleStore: createInMemoryKeyedStoreV2(),
-      interviewStore: createInMemoryKeyedStoreV2(),
-    });
-
-    const emptyRes = await runtime.rpcHandlers.handleContractGet({ workspaceDir });
-    assert.equal(emptyRes.ok, true);
-    assert.equal(emptyRes.managed, false);
-    assert.equal(emptyRes.revision, 0);
-    assert.equal(emptyRes.contract, null);
-
-    fs.mkdirSync(path.join(workspaceDir, "persona"), { recursive: true });
-    const files = buildValidDraftFiles({ displayName: "Nora", city: "南京" });
-    fs.writeFileSync(
-      path.join(workspaceDir, "persona", "PERSONA_PROFILE.md"),
-      files["persona/PERSONA_PROFILE.md"],
-      "utf8",
-    );
-
-    const diskRes = await runtime.rpcHandlers.handleContractGet({ workspaceDir });
-    assert.equal(diskRes.ok, true);
-    assert.equal(diskRes.managed, false);
-    assert.equal(diskRes.revision, 0);
-    assert.equal(diskRes.contract.identity.home_city, "南京");
-    assert.equal(diskRes.contract.rich.display_name, "Nora");
-  } finally {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
-  }
+  assert.equal(app.calls.length, count);
+  assert.deepEqual(fs.readFileSync(profile), initial);
+  const patch = { type: "career_change", occupation_style: current.contract.identity.occupation_style };
+  assert.deepEqual((await app.execute("persona_lifecycle_status", { patch })).changes, []);
+  assert.equal((await app.execute("persona_lifecycle_status", { patch, expected_revision: 1 })).ok, false);
 });

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { completeInterview } from "./helpers/interview.mjs";
 import { fixture } from "./helpers/runtime-fixture.mjs";
 
 const require = createRequire(import.meta.url);
@@ -23,8 +22,7 @@ async function managed(t) {
       plugins: policy({ ...permissions }), ...api.config } },
   });
   const app = boot();
-  await completeInterview(app.tools);
-  assert.equal((await app.submit()).ok, true);
+  await app.initialize();
   const base = { ...scope.ctx, trigger: "user", sessionKey: "agent:main:main" };
   const owner = { ...base, memoryAudience: { kind: "owner-private", agentId: "main" },
     assertMemoryAudienceCurrent() {} };
@@ -32,8 +30,11 @@ async function managed(t) {
     chatId: base.sessionKey, senderId: "cli", channelContext: { sender: { id: "cli" } } };
   const prompt = async (ctx, runtime = app, text = "事情有点多") => {
     const turn = { runId: crypto.randomUUID(), ...ctx };
-    const result = await runtime.hooks.get("before_prompt_build")({ currentUserMessage: text }, turn);
-    if (!result) return;
+    const result = await runtime.hooks.get("before_prompt_build")?.({ currentUserMessage: text }, turn);
+    if (!result) {
+      await runtime.hooks.get("agent_end")?.({ runId: turn.runId }, turn);
+      return "";
+    }
     assert.ok(!result.prependSystemContext.includes(marker), "the stable system prefix must never pin user preferences");
     const updated = await runtime.hooks.get("before_model_request")?.(request(result.prependSystemContext), turn);
     if (updated) assert.equal(result.prependContext, undefined, "a turn must use only one delivery path");
@@ -72,7 +73,7 @@ test("J11 prompt and conversation policy and the preference opt-out remain effec
     const app = boot({ api: options });
     assert.equal(app.hooks.has("before_model_request"), false);
     const text = await prompt(owner, app);
-    assert.match(text, /Never treat historical permission/);
+    if (text) assert.match(text, /Respect current requests and personal boundaries/);
     assert.ok(!text.includes(marker));
   }
   assert.equal(read.mock.callCount(), 0);
@@ -210,7 +211,8 @@ test("J06/J09 stage once per run, recheck authority on retries and forget ended 
   }
   await start({}, first);
   await start({ currentUserMessage: "初始化人格" }, first);
-  assert.equal(await send(input, first), undefined);
+  assert.match((await send(input, first)).payload.instructions, /PERSONA_INTERACTION_V1/);
+  assert.equal(await app.session(), undefined);
   const hooks = { ...permissions };
   const revoked = boot({ api: { config: { plugins: policy(hooks) } } });
   await revoked.hooks.get("before_prompt_build")({}, first);
@@ -249,9 +251,11 @@ test("J09 unfinished runs are bounded even if the host omits agent_end", async (
 test("J05/J06/J08 verified private chat reads once, refreshes without revision changes and never rewrites", async (t) => {
   const { app, owner, prompt, workspaceDir, file } = await managed(t);
   const read = t.mock.method(workspaceFiles, "readWorkspaceUser");
-  const record = () => app.lifecycleService.getRecord(workspaceDir);
+  const record = app.record;
   const before = await record();
-  const memory = fs.readFileSync(file("MEMORY.md"));
+  assert.equal(fs.existsSync(file("MEMORY.md")), false);
+  const memory = Buffer.from("Existing private memory.");
+  fs.writeFileSync(file("MEMORY.md"), memory);
   const old = await prompt(owner);
   assert.equal(old.split(marker).length, 2);
   assert.match(old, /current requests and boundaries first.*ordinary tasks directly.*older MEMORY.*without repeating/);
@@ -299,20 +303,21 @@ test("C08/J09/J11 no USER access in unverified, group, forwarded, automated, unb
     { hookInvocation: { cacheOnly: true } }, { hookInvocation: { assertActive() { throw new Error("PRIVATE_ERROR"); } } },
   ]) {
     const text = await prompt({ ...owner, ...override }, runtime);
-    assert.match(text, /Never treat historical permission/);
+    assert.equal(text, "");
     assert.ok(!text.includes(marker));
   }
-  const other = boot({ api: { config: { agents: { defaults: { workspace: workspaceDir + "-other" } } } } });
-  assert.ok(!(await prompt(owner, other)).includes(marker));
-  assert.equal(await prompt(owner, boot({ api: { pluginConfig: { enablePromptInjection: false } } })), undefined);
-  assert.equal(await prompt({ ...owner, workspaceDir: workspaceDir + "-unmanaged" }), undefined);
-  assert.match(await prompt(owner, runtime, "初始化人格"), /PERSONA_INIT_TRIGGER/);
+  const other = boot({ api: { config: { agents: { defaults: { workspace: workspaceDir } } } } });
+  assert.ok(!(await prompt({ ...owner, workspaceDir: workspaceDir + "-other" }, other)).includes(marker));
+  assert.equal(await prompt(owner, boot({ api: { pluginConfig: { enablePromptInjection: false } } })), "");
+  assert.equal(await prompt({ ...owner, workspaceDir: workspaceDir + "-unmanaged" }), "");
   assert.equal(read.mock.callCount(), 0);
   assert.doesNotMatch(logs.join(), /PRIVATE_ERROR/);
   const direct = { ...owner, sessionKey: "agent:main:telegram:direct:owner", senderId: "owner",
     inputProvenance: { kind: "external_user" } };
   assert.ok((await prompt(direct)).includes(marker));
   assert.equal(read.mock.callCount(), 1);
+  assert.doesNotMatch(await prompt(owner, runtime, "初始化人格"), /PERSONA_INIT_TRIGGER/);
+  assert.equal(await runtime.session(), undefined);
 });
 
 test("J09 paired device fallback is opt-in, limited to the exact main webchat and subordinate to host audience", async (t) => {
@@ -338,49 +343,19 @@ test("J09 paired device fallback is opt-in, limited to the exact main webchat an
   assert.equal(read.mock.callCount(), 2);
 });
 
-test("a slash-command interview marks only the matching run, including after restart", async (t) => {
-  const { boot, ctx } = fixture(t);
-  const key = Symbol.for("openclaw.ecosystem.persona-interview-runs.v1");
-  const input = { currentUserMessage: "你在干嘛？" };
-  const first = boot();
-  await first.command({ ...ctx, args: "init" });
-  const resumed = boot();
-  const prompt = resumed.hooks.get("before_prompt_build");
-  const run = { ...ctx, runId: crypto.randomUUID() };
-  const other = { ...ctx, runId: crypto.randomUUID(), sessionKey: "agent:main:other" };
-  const answer = await prompt(input, run);
-  assert.match(answer.prependSystemContext, /PERSONA_INTERVIEW_V2/);
-  assert.match(answer.prependSystemContext, /current interview step only/);
-  assert.match(answer.prependSystemContext, /never counts as a choice or consent/);
-  assert.ok(globalThis[key].has(run.runId));
-  await prompt(input, other);
-  assert.equal(globalThis[key].has(other.runId), false);
-  assert.equal(globalThis[key].has(run.runId), true);
-  await resumed.hooks.get("agent_end")({ runId: run.runId }, ctx);
-  assert.equal(globalThis[key].has(run.runId), false);
-  const silent = boot({ api: { pluginConfig: { enablePromptInjection: false } } });
-  assert.equal(await silent.hooks.get("before_prompt_build")(input, run), undefined);
-  assert.equal(globalThis[key].has(run.runId), true);
-  await silent.hooks.get("agent_end")({}, run);
-  assert.equal(globalThis[key].has(run.runId), false);
-});
-
-test("J05/J13 active interview and pending projection take priority over private chat", async (t) => {
-  const { app, owner, prompt, workspaceDir } = await managed(t);
+test("pending profile suppresses stale facts but preserves independent preferences, an interview never publishes a shared marker", async t => {
+  const { app, owner, prompt, stores } = await managed(t);
+  const record = await app.record();
+  record.projection_recovery.pending_profile = true;
+  await stores.lifecycleStore.register(record.workspace_key, record);
   const read = t.mock.method(workspaceFiles, "readWorkspaceUser");
-  const record = await app.lifecycleService.getRecord(workspaceDir);
-  const get = t.mock.method(app.lifecycleService, "getRecord");
-  for (const patch of [{ pending_initialization: {} }, { projection_recovery: { pending_profile: true } },
-    { projection_recovery: { pending_location: {} } }, { projection_recovery: { profile_synced_revision: 0 } }]) {
-    get.mock.mockImplementationOnce(async () => ({ ...record, ...patch }));
-    assert.ok(!(await prompt(owner)).includes(marker));
-  }
-  const tools = app.factory(owner);
-  await tools.find((tool) => tool.name === "persona_interview_advance").execute("start", { action: "start", mode: "rebuild" });
-  const text = await prompt(owner);
-  assert.match(text, /PERSONA_INTERVIEW_V2/);
-  assert.ok(!text.includes(marker));
-  assert.equal(read.mock.callCount(), 0);
+  const current = await prompt(owner);
+  assert.ok(current.includes(marker));
+  assert.doesNotMatch(current, /Current confirmed profile details/);
+  assert.equal(read.mock.callCount(), 1);
+  await app.cmd("init --rebuild");
+  await prompt(owner);
+  assert.equal(globalThis[Symbol.for("openclaw.ecosystem.persona-interview-runs.v1")], undefined);
 });
 
 test("R09 Dashboard private chat injects USER.md preferences while group/cron/subagent/non-owner stay blocked", async (t) => {

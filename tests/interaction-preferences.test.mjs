@@ -1,21 +1,18 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { fromBlock } from "../docs/protocols/interaction-preferences/v1/examples/portable.mjs";
-import { completeInterview, withSample } from "./helpers/interview.mjs";
-import { buildRebuildDraftFiles, buildValidDraftFiles } from "./helpers/persona-draft-fixture.mjs";
+import { buildValidDraftFiles } from "./helpers/persona-draft-fixture.mjs";
 import { fixture } from "./helpers/runtime-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 const { parseSupportReceptionBlock, SUPPORT_MODE_ORDER, SUPPORT_MODE_VALUES } =
   require("../dist/src/contracts/support_reception.js");
 const { buildInteractionGuidance } = require("../dist/src/contracts/interaction_guidance.js");
-const { draftingBrief } = require("../dist/src/interview/drafting.js");
+const { buildCreativeInput, materialize } = require("../dist/src/interview/drafting.js");
 const { readWorkspaceUser } = require("../dist/src/profile/workspace_files.js");
-const { runPersonaQualityGate } = require("../dist/src/quality/quality_gate.js");
-const root = fileURLToPath(new URL("../", import.meta.url));
+const { patchUser, planUserUpdate } = require("../dist/src/profile/user_file.js");
 const protocol = new URL("../docs/protocols/interaction-preferences/v1/", import.meta.url);
 const read = (name) => JSON.parse(fs.readFileSync(new URL(name, protocol), "utf8"));
 const vectors = read("conformance/cases.json");
@@ -62,8 +59,7 @@ test("C08 USER projection and private reads enforce the same UTF-8 byte limit", 
   const large = exact.slice(0, -1) + "颜";
   fs.writeFileSync(file("USER.md"), large);
   assert.deepEqual(readWorkspaceUser(workspaceDir), { status: "read_error" });
-  const report = await runPersonaQualityGate({ files: { ...files, "USER.md": large } });
-  assert.ok(!report.ok && report.errors.some(error => error.includes("256 KiB")));
+  assert.throws(() => patchUser(large, { fields: {} }), /256 KiB/);
 });
 
 test("C07–C08 bounded USER reads distinguish absence, errors and linked files", (t) => {
@@ -127,13 +123,13 @@ test("J01 all 243 combinations are deterministic and change just one rule per ch
 test("J01/J06 all 243 drafted USER blocks deliver exactly their five actions in default private chat", async (t) => {
   const { boot, file, ctx } = fixture(t);
   const app = boot();
-  const interview = await completeInterview(app.tools);
-  assert.equal((await app.submit()).ok, true);
+  await app.initialize();
   assert.equal(app.hooks.has("before_model_request"), false);
   const owner = { ...ctx, sessionKey: "agent:main:main", trigger: "user",
     memoryAudience: { kind: "owner-private", agentId: "main" }, assertMemoryAudienceCurrent() {} };
   for (const support of combinations) {
-    const { user, interaction_guidance } = draftingBrief({ ...interview, support_reception_mode: support }, root);
+    const user = patchUser("", planUserUpdate("", support));
+    const interaction_guidance = buildInteractionGuidance(support);
     fs.writeFileSync(file("USER.md"), user);
     const { prependContext, prependSystemContext } = await app.hooks.get("before_prompt_build")(
       { currentUserMessage: "我有点低落" }, { ...owner, runId: crypto.randomUUID() });
@@ -145,42 +141,36 @@ test("J01/J06 all 243 drafted USER blocks deliver exactly their five actions in 
 });
 
 for (const mode of ["init", "rebuild"]) {
-  test(`J01/J04 ${mode} legacy five-field import, fixed persona drafting, projection and five-file validation for 243 preferences`, async (t) => {
-    const { boot, file, ctx } = fixture(t);
+  test(`J01/J04 ${mode} isolates private data across all 243 preference choices`, async t => {
+    const { boot, file } = fixture(t);
     const app = boot();
-    const previous = buildValidDraftFiles();
-    const isRebuild = mode === "rebuild";
-    const options = isRebuild ? { mode, human: "ENTP", name: "Clara", age: 30 } : { mode };
-    const previousSnapshot = isRebuild ? {
-      profile_text: previous["persona/PERSONA_PROFILE.md"],
-      soul_text: previous["SOUL.md"], memory_text: previous["MEMORY.md"],
-    } : undefined;
-    if (isRebuild) fs.writeFileSync(file("SOUL.md"), previous["SOUL.md"]);
-    let sample, baseline, files;
-    for (const support of combinations) {
-      const chosen = await completeInterview(app.tools, options);
-      const state = { ...chosen, support_reception_mode: support };
-      assert.deepEqual(state.support_reception_mode, support);
-      await app.interviewManager.clearSession(ctx.sessionKey);
-      // Hold the sampled character fixed to isolate the effects of the five answers.
-      sample ??= state.sample;
-      const interview = { ...state, sample };
-      const { interaction_guidance, support_reception_mode, user, ...character } = draftingBrief(interview, root);
-      baseline ??= character;
-      assert.deepEqual(character, baseline);
-      assert.deepEqual(interaction_guidance, buildInteractionGuidance(support));
-      // The public example alone decodes the canonical block in the generated brief.
-      assert.deepEqual(fromBlock(user.slice(user.indexOf("- Support reception mode:"))), { version: 1, ...support });
-      files ??= withSample(isRebuild ? buildRebuildDraftFiles(previous) : previous, interview);
-      const result = await runPersonaQualityGate({
-        files: { ...files, "USER.md": user,
-          "persona/PERSONA_PROFILE.md": files["persona/PERSONA_PROFILE.md"].replace(/^- closeness_preference:.*$/m, "") },
-        interview, isRebuild, previousSnapshot,
-      });
-      assert.equal(result.ok, true, result.errors.join("\n"));
-      assert.equal(result.contract.soul.closeness_preference, support.closeness_preference);
-      assert.equal(result.llm_reviewed, false);
+    if (mode === "rebuild") {
+      await app.initialize();
+      app.calls.length = 0;
     }
-    assert.equal(fs.existsSync(file("USER.md")), false);
+    for (const name of ["USER.md", "IDENTITY.md", "SOUL.md", "MEMORY.md"]) {
+      fs.writeFileSync(file(name), "- Custom: PRIVATE_" + name + "\n");
+    }
+    await app.interview({ init: "init --global" + (mode === "rebuild" ? " --rebuild" : "") });
+    assert.equal(app.calls.length, 0);
+    const result = await app.advance({ action: "replace", target: "SOUL.md" });
+    assert.ok(result.sourceReply?.text, JSON.stringify(result));
+    const base = await app.session();
+    const input = buildCreativeInput(base);
+    const character = materialize(base, base.generated.candidate);
+    assert.equal(input.city, undefined);
+    assert.equal(input.region, undefined);
+    for (const support of combinations) {
+      const state = { ...base, user_facts: { ...base.user_facts, ...support } };
+      assert.deepEqual(buildCreativeInput(state), input);
+      assert.deepEqual(materialize(state, base.generated.candidate), character);
+      const user = patchUser("", planUserUpdate("", support));
+      assert.deepEqual(fromBlock(user), { version: 1, ...support });
+      assert.equal(character.contract.soul.closeness_preference, undefined);
+    }
+    assert.equal(app.calls.length, 2);
+    for (const call of app.calls) {
+      assert.doesNotMatch(JSON.stringify(call.messages), /PRIVATE_|closeness_preference|support_reception_mode|human_mbti|Asia\/Shanghai/);
+    }
   });
 }

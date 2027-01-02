@@ -1,209 +1,169 @@
-import { MAX_USER_MD_BYTES } from "../contracts/support_reception";
+import {
+  MAX_USER_MD_BYTES, SUPPORT_MODE_ORDER, isSupportValue, scanSupport,
+  type SupportReceptionMode,
+} from "../contracts/support_reception";
+import { checkScalar, Edits, parseDocument } from "./managed_document";
 
-const USER_SCALAR_FIELDS = [
+export const USER_SCALARS = [
   ["name", "Name"],
   ["call_them", "What to call them"],
   ["pronouns", "Pronouns"],
   ["timezone", "Timezone"],
 ] as const;
 
-type UserScalarField = (typeof USER_SCALAR_FIELDS)[number];
-type UserScalarKey = UserScalarField[0];
-
-export interface UserScalarFields {
-  name?: string;
-  call_them?: string;
-  pronouns?: string;
-  timezone?: string;
+export type ScalarKey = (typeof USER_SCALARS)[number][0];
+export type UserKey = ScalarKey | keyof SupportReceptionMode;
+export type UserFields = Partial<Record<UserKey, string | null>>;
+export interface UserUpdate {
+  fields: UserFields;
+  append?: { value: string; before: number; expected: number };
 }
+const labels = new Map<string, ScalarKey | "notes" | "support">([
+  ...USER_SCALARS.map(([key, label]) => [label.toLowerCase(), key] as const),
+  ["notes", "notes"], ["support reception mode", "support"],
+]);
 
-const SCALAR_KEY_BY_LABEL = new Map<string, UserScalarKey>(
-  USER_SCALAR_FIELDS.map(([key, label]) => [label.toLowerCase(), key]),
-);
-
-const LEGACY_USER_HEADING_RE = /^# USER\.md - About Your Human$/u;
-const SUPPORT_BLOCK_HEADER_RE = /^(?:[-*][ \t]+)(?:\*{1,2})?Support reception mode\*{0,2}:\*{0,2}[ \t]*$/i;
-const NOTES_BLOCK_HEADER_RE = /^(?:[-*][ \t]+)(?:\*{1,2})?Notes\*{0,2}:\*{0,2}(.*)$/i;
-const INDENTED_CHILD_RE = /^[ \t]+\S/;
-
-function parseTopLevelScalarLine(line: string): { key: UserScalarKey; value: string } | null {
-  if (/^[ \t]/.test(line)) return null;
-  const match = line
-    .trim()
-    .match(/^(?:[-*]\s+)(?:\*{1,2})?([A-Za-z][A-Za-z0-9_ ]*?)\*{0,2}:\*{0,2}\s*(.*)$/);
-  if (!match) return null;
-  const key = SCALAR_KEY_BY_LABEL.get(match[1].trim().toLowerCase());
-  return key ? { key, value: match[2].trim() } : null;
-}
-
-function splitNormalizedLines(content: string): string[] {
-  if (!content) return [];
-  return content.replace(/\r\n/g, "\n").split("\n");
-}
-
-function collectBlockAt(lines: string[], startIndex: number): { block: string[]; nextIndex: number } {
-  const block = [lines[startIndex]];
-  let i = startIndex + 1;
-  while (i < lines.length && INDENTED_CHILD_RE.test(lines[i])) {
-    block.push(lines[i]);
-    i++;
+export function inspectUser(text: string) {
+  const doc = parseDocument(text, labels);
+  const { spans, result } = scanSupport(doc.lines);
+  const header = spans.get("$header")?.[0];
+  const notes = doc.fields.get("notes");
+  const notesAt = notes ? doc.lines.indexOf(notes.row) : -1;
+  const items = notes?.value ? [notes.value] : [];
+  for (let i = notesAt + 1; notes && i < doc.lines.length; i++) {
+    const m = /^[ \t]+(?:[-*][ \t]+)?(\S.*)$/.exec(doc.lines[i].visible);
+    if (!m) break;
+    items.push(m[1].trim());
   }
-  return { block, nextIndex: i };
-}
-
-function extractSupportReceptionBlockLines(content: string): string[] | undefined {
-  const lines = splitNormalizedLines(content);
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^[ \t]/.test(lines[i]) && SUPPORT_BLOCK_HEADER_RE.test(lines[i].trimEnd())) {
-      const { block } = collectBlockAt(lines, i);
-      return block.map((line) => line.trimEnd());
+  const fields: UserFields = { ...result.preferences };
+  for (const [key] of USER_SCALARS) {
+    const field = doc.fields.get(key);
+    if (field && !doc.duplicates.has(key)) fields[key] = field.value || null;
+  }
+  function assertWritable(key: UserKey | "notes") {
+    if (key === "notes" || USER_SCALARS.some(([name]) => name === key)) {
+      if (doc.duplicates.has(key as ScalarKey | "notes")) throw new Error(`Duplicate USER.md field: ${key}`);
+    } else if (doc.duplicates.has("support") || doc.fields.has("support") !== !!header ||
+        ["invalid_version", "multiple_blocks"].includes(result.diagnostic) ||
+        (spans.get(key)?.length ?? 0) > 1 || (spans.has(key) && !fields[key])) {
+      throw new Error(`Ambiguous USER.md preference: ${key}`);
     }
   }
-  return undefined;
+  return {
+    doc, fields, spans, header, notes, items, assertWritable,
+    count(value: string) {
+      assertWritable("notes");
+      return items.filter((item) => item === value).length;
+    },
+  };
 }
 
-function extractUserNotesLines(content: string): string[] | undefined {
-  const lines = splitNormalizedLines(content);
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^[ \t]/.test(lines[i]) && NOTES_BLOCK_HEADER_RE.test(lines[i])) {
-      return collectBlockAt(lines, i).block;
-    }
-  }
-  return undefined;
-}
-
-function normalizeNoteKey(line: string): string {
-  return line.trim().replace(/^[-*]\s+/, "").trim();
-}
-
-function mergeNotesBlocks(existingBlock: string[], draftBlock: string[]): string[] {
-  const merged = [...existingBlock];
-  const seen = new Set<string>(
-    existingBlock
-      .slice(1)
-      .map((line) => normalizeNoteKey(line))
-      .filter(Boolean),
-  );
-  const existingInline = NOTES_BLOCK_HEADER_RE.exec(existingBlock[0])?.[1]?.trim();
-  const existingInlineKey = existingInline ? normalizeNoteKey(existingInline) : "";
-  if (existingInlineKey) seen.add(existingInlineKey);
-
-  const draftInline = NOTES_BLOCK_HEADER_RE.exec(draftBlock[0])?.[1]?.trim();
-  const draftInlineKey = draftInline ? normalizeNoteKey(draftInline) : "";
-  if (draftInlineKey && !seen.has(draftInlineKey)) {
-    seen.add(draftInlineKey);
-    merged.push(`  - ${draftInlineKey}`);
-  }
-  for (const child of draftBlock.slice(1)) {
-    const key = normalizeNoteKey(child);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    merged.push(child);
-  }
-  return merged;
-}
-
-export function extractUserNotes(content: string): string | undefined {
-  const lines = extractUserNotesLines(content);
-  return lines ? lines.join("\n") : undefined;
-}
-
-export function extractUserScalarFields(content: string): UserScalarFields {
-  const fields: UserScalarFields = {};
-  const seen = new Set<UserScalarKey>();
-  for (const line of splitNormalizedLines(content)) {
-    const parsed = parseTopLevelScalarLine(line);
-    if (!parsed || seen.has(parsed.key)) continue;
-    seen.add(parsed.key);
-    if (parsed.value) fields[parsed.key] = parsed.value;
-  }
-  return fields;
-}
-
-export function extractUserManagedDigestInput(content: string): string {
-  const scalars = extractUserScalarFields(content);
-  const supportBlock = extractSupportReceptionBlockLines(content);
-  return JSON.stringify({
-    scalars,
-    support_reception_mode: supportBlock ?? null,
+/** Owner-only preview. Do not expose existing preferences, names or notes to the interview tool. */
+export function preferencePreview(text: string, changes: UserFields, english: boolean) {
+  const view = inspectUser(text);
+  const rows = SUPPORT_MODE_ORDER.map((key) => {
+    try { view.assertWritable(key); }
+    catch { return key + (english ? " · ambiguous, inspect USER.md" : " · 无法区分，请核对 USER.md"); }
+    const old = view.fields[key] ?? "∅";
+    const value = changes[key];
+    if (value === undefined) return key + " · " + old + (english ? " (keep)" : "（保留）");
+    return key + " · " + old + " → " + (value ?? "∅");
   });
+  rows.push(english ? "To clear one field use /persona clear FIELD. Skipping keeps every other value." :
+    "清除单项请用 /persona clear FIELD。跳过会保留其余原值。");
+  return rows.join("\n");
 }
 
-export function patchUserManagedFields(existingContent: string, draftUserText: string): string {
-  const draftScalars = extractUserScalarFields(draftUserText);
-  const draftSupportBlock = extractSupportReceptionBlockLines(draftUserText);
-  const draftNotesBlock = extractUserNotesLines(draftUserText);
-
-  const managedLines: string[] = USER_SCALAR_FIELDS.map(([key, label]) => {
-    const value = draftScalars[key] ?? "";
-    if (/[\r\n]/.test(value)) throw new Error(`Invalid multiline user field: ${key}`);
-    return `- ${label}: ${value.trim()}`.trimEnd();
-  });
-  if (draftSupportBlock) {
-    managedLines.push(...draftSupportBlock);
+export function planUserUpdate(
+  text: string, fields: UserFields, note?: string, allowDuplicate = false,
+): UserUpdate {
+  const view = inspectUser(text);
+  const update: UserUpdate = { fields: { ...fields } };
+  for (const key of Object.keys(fields) as UserKey[]) view.assertWritable(key);
+  if (note) {
+    const value = checkScalar(note);
+    const before = view.count(value);
+    update.append = { value, before, expected: !before || allowDuplicate ? before + 1 : before };
   }
+  return update;
+}
 
-  const existingLines = splitNormalizedLines(existingContent);
-  // Drop trailing empty line caused by final \n so we do not double-count EOF newlines.
-  if (existingLines.length > 0 && existingLines[existingLines.length - 1] === "") {
-    existingLines.pop();
+export function userEvidence(text: string, update: UserUpdate) {
+  const view = inspectUser(text);
+  const fields: UserFields = {};
+  for (const key of Object.keys(update.fields).sort() as UserKey[]) {
+    view.assertWritable(key);
+    if (Object.hasOwn(view.fields, key)) fields[key] = view.fields[key];
   }
+  return { fields, count: update.append && view.count(update.append.value) };
+}
 
-  const preserved: string[] = [];
-  let hasExistingNotes = false;
-  let skipNextBlankAfterHeading = false;
-
-  for (let i = 0; i < existingLines.length; i++) {
-    const line = existingLines[i];
-    if (LEGACY_USER_HEADING_RE.test(line.trim())) {
-      skipNextBlankAfterHeading = true;
-      continue;
+export function patchUser(text: string, update: UserUpdate): string {
+  const { fields, append } = update;
+  const view = inspectUser(text);
+  const edits = new Edits(text);
+  const insert: string[] = [];
+  const children: string[] = [];
+  for (const [key, label] of USER_SCALARS) {
+    const value = fields[key];
+    if (value === undefined) continue;
+    view.assertWritable(key);
+    const found = view.doc.fields.get(key);
+    if ((found?.value || null) === value) continue;
+    const line = `- ${label}: ${value === null ? "" : checkScalar(value)}`.trimEnd();
+    if (found) edits.replace(found.row, line);
+    else insert.push(line);
+  }
+  for (const key of SUPPORT_MODE_ORDER) {
+    const value = fields[key];
+    if (value === undefined) continue;
+    view.assertWritable(key);
+    const row = view.spans.get(key)?.[0];
+    if (value === null) {
+      if (row) edits.replace(row, null);
+    } else {
+      if (!isSupportValue(key, value)) throw new Error(`Unknown preference: ${key}`);
+      if (view.fields[key] === value) continue;
+      const line = `  - ${key}: ${value}`;
+      if (row) edits.replace(row, line);
+      else children.push(line);
     }
-    if (skipNextBlankAfterHeading) {
-      skipNextBlankAfterHeading = false;
-      if (line.trim() === "") continue;
-    }
-    if (parseTopLevelScalarLine(line)) {
-      continue;
-    }
-    if (!/^[ \t]/.test(line) && SUPPORT_BLOCK_HEADER_RE.test(line.trimEnd())) {
-      const { nextIndex } = collectBlockAt(existingLines, i);
-      i = nextIndex - 1;
-      continue;
-    }
-    if (!/^[ \t]/.test(line) && NOTES_BLOCK_HEADER_RE.test(line)) {
-      const { block, nextIndex } = collectBlockAt(existingLines, i);
-      if (!hasExistingNotes) {
-        hasExistingNotes = true;
-        preserved.push(...(draftNotesBlock ? mergeNotesBlocks(block, draftNotesBlock) : block));
-      } else {
-        preserved.push(...block);
-      }
-      i = nextIndex - 1;
-      continue;
-    }
-    preserved.push(line);
   }
+  if (children.length) {
+    if (view.header) edits.insert(children, view.header);
+    else insert.push("- Support reception mode:", ...children);
+  }
+  if (append) {
+    const count = view.count(append.value);
+    if (count !== append.expected) {
+      if (count !== append.before || count + 1 !== append.expected) throw new Error("Notes changed");
+      const line = `  - ${checkScalar(append.value)}`;
+      if (view.notes) edits.insert([line], view.notes.row);
+      else insert.push("- Notes:", line);
+    }
+  }
+  edits.insert(insert);
+  const next = edits.finish();
+  if (Buffer.byteLength(next, "utf8") > MAX_USER_MD_BYTES) throw new Error("USER.md exceeds 256 KiB");
+  const result = userEvidence(next, update);
+  for (const key of Object.keys(fields) as UserKey[]) {
+    if ((result.fields[key] ?? null) !== fields[key]) throw new Error(`USER.md projection failed: ${key}`);
+  }
+  if (append && result.count !== append.expected) throw new Error("Notes were not preserved");
+  return next;
+}
 
-  while (preserved.length > 0 && preserved[0].trim() === "") {
-    preserved.shift();
+/** Only for validating the digests stored by an approved v2 write. */
+export function extractUserManagedDigestInput(text: string): string {
+  const { doc, header } = inspectUser(text);
+  const scalars: UserFields = {};
+  for (const [key, field] of doc.fields) {
+    if (key !== "notes" && key !== "support" && field.value) scalars[key] = field.value;
   }
-
-  const output: string[] = [...managedLines];
-  if (!hasExistingNotes && draftNotesBlock) {
-    output.push(...draftNotesBlock);
+  const support = header ? [header.raw.trimEnd()] : null;
+  for (let i = header ? doc.lines.indexOf(header) + 1 : doc.lines.length; i < doc.lines.length; i++) {
+    if (!/^[ \t]+\S/.test(doc.lines[i].visible)) break;
+    support?.push(doc.lines[i].raw.trimEnd());
   }
-  if (preserved.length > 0 && /^#{1,6}\s/.test(preserved[0])) {
-    output.push("");
-  }
-  output.push(...preserved);
-
-  while (output.length > 0 && output[output.length - 1] === "") {
-    output.pop();
-  }
-  const result = `${output.join("\n")}\n`;
-  if (Buffer.byteLength(result, "utf8") > MAX_USER_MD_BYTES) {
-    throw new Error("USER.md exceeds the 256 KiB preference reader limit after preserving existing notes");
-  }
-  return result;
+  return JSON.stringify({ scalars, support_reception_mode: support });
 }

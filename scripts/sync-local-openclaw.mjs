@@ -245,7 +245,7 @@ function sync(options) {
   try {
     fs.chmodSync(tempDir, 0o755);
     const packOut = runNode(
-      [npmCli, "pack", "--ignore-scripts", "--json", "--pack-destination", tempDir],
+      [npmCli, "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", tempDir],
       { capture: true, timeout: 60_000 },
     );
     const tarballName = readNpmPackFilename(packOut);

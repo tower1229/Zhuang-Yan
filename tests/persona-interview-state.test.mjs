@@ -1,139 +1,93 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { createRequire } from "node:module";
+import test from "node:test";
+import { fixture } from "./helpers/runtime-fixture.mjs";
+import { candidate, answers } from "./helpers/candidate.mjs";
 
-const require = createRequire(import.meta.url);
-const { createInMemoryKeyedStoreV2 } = require("../dist/src/storage/keyed_store_adapter.js");
-const {
-  detectExplicitInitIntent,
-  inspectUserMdGaps,
-  InterviewStateManager,
-} = require("../dist/src/interview/interview_state.js");
-const {
-  resolveAgentId,
-  resolveWorkspaceDir,
-} = require("../dist/src/runtime/workspace_resolver.js");
+const tool = "persona_interview_advance";
 
-test("phased interview state machine runs Step 0 -> 8, warms cache after restart, and inspects USER.md gaps", async () => {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-interview-"));
-  try {
-    const store = createInMemoryKeyedStoreV2();
-    const mgr = new InterviewStateManager(store);
-    const sk = "agent:main:interview-1";
-
-    const s0 = await mgr.advance(sk, {
-      action: "start",
-      mode: "rebuild",
-      language: "zh",
-      existingTargets: ["SOUL.md", "USER.md"],
-    });
-    assert.equal(s0.state.step, 0);
-    assert.equal(s0.state.overwrite_confirmed, false);
-
-    // Blocked before overwrite confirmation
-    const blocked = await mgr.advance(sk, { action: "set_human_mbti", human_mbti: "INTJ" });
-    assert.equal(blocked.ok, false);
-
-    await mgr.advance(sk, { action: "confirm_overwrite", confirmed: true, workspaceDir });
-    const s2 = await mgr.advance(sk, { action: "set_human_mbti", human_mbti: "INTJ" });
-    assert.equal(s2.state.persona_mbti, "ENFP");
-    assert.equal(s2.state.step, 2);
-    await mgr.advance(sk, { action: "set_gender", gender: "Female" });
-    await mgr.advance(sk, { action: "set_name", persona_name: "Iris" });
-    await mgr.advance(sk, { action: "set_age", persona_age: 27 });
-    await mgr.advance(sk, { action: "set_support_mode", support_field: "first_need_when_distressed", support_value: "clarity_first" });
-    await mgr.advance(sk, { action: "set_support_mode", support_field: "pacing", support_value: "medium" });
-    assert.equal((await mgr.advance(sk, { action: "set_support_mode", skip_remaining: true })).state.step, 7);
-
-    // Fresh manager simulates process restart: warmupCache restores synchronous projection
-    const mgr2 = new InterviewStateManager(store);
-    assert.equal(mgr2.getCachedProjection(sk), undefined);
-    const warmed = await mgr2.warmupCache();
-    assert.equal(warmed, 1);
-    assert.equal(mgr2.getCachedProjection(sk)?.step, 7);
-
-    // Blank Pronouns in USER.md must be detected without matching next line
-    fs.writeFileSync(
-      path.join(workspaceDir, "USER.md"),
-      "- Name: Lin\n- What to call them: Lin\n- Pronouns:\n- Timezone: Asia/Shanghai\n",
-      "utf8",
-    );
-    const gaps = inspectUserMdGaps(workspaceDir);
-    assert.equal(gaps.exists, true);
-    assert.ok(gaps.missing.includes("Pronouns"));
-    fs.writeFileSync(path.join(workspaceDir, "USER.md"),
-      "- **What to call them:** Lin\n- **Pronouns:** he/him\n- **Timezone:** GMT+8 (Asia/Shanghai)\n");
-    const legacy = inspectUserMdGaps(workspaceDir);
-    assert.deepEqual(legacy.present, ["What to call them", "Pronouns", "Timezone"]);
-    assert.equal(legacy.timezone, "GMT+8 (Asia/Shanghai)");
-    fs.appendFileSync(path.join(workspaceDir, "USER.md"), "<!--\n- Support reception mode:\n  - pacing: fast\n-->\n");
-    assert.ok(inspectUserMdGaps(workspaceDir).missing.includes("Support reception mode"));
-    fs.appendFileSync(path.join(workspaceDir, "USER.md"), "- Support reception mode:\n  - pacing: fast\n");
-    assert.ok(inspectUserMdGaps(workspaceDir).present.includes("Support reception mode"));
-    const unconfirmed = mgr2.buildActiveInterviewInjection({ ...(await mgr2.getState(sk)), step: 0, overwrite_confirmed: false }, workspaceDir);
-    assert.doesNotMatch(unconfirmed, /Lin/);
-    assert.doesNotMatch(unconfirmed, /GMT\+8/);
-    fs.writeFileSync(path.join(workspaceDir, "USER.md"), Buffer.from([0xff]));
-    assert.equal(inspectUserMdGaps(workspaceDir).unavailable, true);
-    assert.equal((await mgr2.advance(sk, { action: "set_user_facts", user_facts: {}, workspaceDir })).ok, false);
-    const s8 = await mgr2.advance(sk, { action: "set_user_facts", user_facts: { pronouns_asked: true } });
-    assert.equal(s8.state.step, 8);
-    assert.match(mgr2.buildActiveInterviewInjection(s8.state, workspaceDir), /step=8/i);
-  } finally {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+test("a normal message, quotation, denial or unsupported language cannot start an interview or suppress other plugins", async t => {
+  const app = fixture(t).boot();
+  for (const text of ["初始化人格", "别重置人格", "They said /persona init", "Je refuse.", "བཀྲ་ཤིས་"]) {
+    assert.equal(await app.hooks.get("before_prompt_build")({ currentUserMessage: text }, app.invocation), undefined);
   }
+  for (const action of ["start", "confirm_overwrite", "preflight", "read_reference", "cancel", "confirm_preview"]) {
+    assert.equal((await app.execute(tool, { action, confirmed: true })).ok, false);
+  }
+  assert.equal(await app.session(), undefined);
+  assert.equal(app.calls.length, 0);
+  assert.equal(app.hooks.has("after_tool_call"), false);
 });
 
-test("detectExplicitInitIntent handles ZH/EN triggers and ignores casual chat", () => {
-  assert.deepEqual(detectExplicitInitIntent("初始化人格"), { mode: "init", language: "zh" });
-  assert.deepEqual(detectExplicitInitIntent("重建人格"), { mode: "rebuild", language: "zh" });
-  assert.deepEqual(detectExplicitInitIntent("initialize persona"), { mode: "init", language: "en" });
-  assert.deepEqual(detectExplicitInitIntent("rebuild persona"), { mode: "rebuild", language: "en" });
-  assert.equal(detectExplicitInitIntent("今天晚上吃什么"), null);
+test("the initial notice is shown once. Only a matching explicit owner command can replace or cancel", async t => {
+  const { boot, file } = fixture(t);
+  fs.writeFileSync(file("MEMORY.md"), "private");
+  const app = boot();
+  const first = await app.cmd("init");
+  assert.match(first, /旧对话/);
+  assert.match(first, /主会话.*后台.*访谈/);
+  assert.equal((await app.session()).step, 1);
+  const old = await app.session();
+  assert.doesNotMatch(await app.cmd("resume"), /旧对话/);
+  assert.doesNotMatch(await app.cmd("init --rebuild"), /旧对话/);
+  for (const context of [{ senderIsOwner: false }, { sessionId: "wrong" }, { channel: "group" },
+    { assertOwnerCurrent: undefined }, { senderId: "different" }, { agentId: undefined }]) {
+    await app.cmd("cancel", context);
+    assert.deepEqual(await app.session(), old);
+  }
+  await app.cmd("cancel");
+  assert.equal(await app.session(), undefined);
+  const english = await app.cmd("init --en");
+  assert.match(english, /Old conversations/);
+  assert.match(english, /chat.*background.*interview/i);
+  assert.notEqual((await app.session()).interview_id, old.interview_id);
 });
 
-test("resolveAgentId and resolveWorkspaceDir follow strict priority and safe fallbacks", () => {
-  assert.equal(resolveAgentId({ agentId: "custom", sessionKey: "agent:other:main" }), "custom");
-  assert.equal(resolveAgentId({ sessionKey: "agent:stella:chat" }), "stella");
-  assert.equal(resolveAgentId({}), "main");
+test("answers are conditional on the current revision even on redelivery or another session", async t => {
+  const scope = fixture(t);
+  const app = scope.boot();
+  await app.cmd("init");
+  const one = { action: "set_human_mbti", human_mbti: "INFP" };
+  const results = await Promise.all([app.execute(tool, one), app.execute(tool, one)]);
+  assert.equal(results.filter(r => r.step === 2).length, 2);
+  assert.equal((await app.session()).answers_revision, 2);
+  const other = scope.boot({ context: { sessionId: "different" } });
+  assert.equal((await other.execute(tool, one)).ok, false);
+  assert.equal(await other.session(), undefined);
+});
 
-  const wsA = path.resolve(os.tmpdir(), "ws-a");
-  const wsB = path.resolve(os.tmpdir(), "ws-b");
-  const wsC = path.resolve(os.tmpdir(), "ws-c");
-  assert.equal(
-    resolveWorkspaceDir({ config: { agents: { defaults: { workspace: wsB } } } }, { workspaceDir: wsA }),
-    wsA,
-  );
-  assert.equal(
-    resolveWorkspaceDir({ config: { agents: { defaults: { workspace: wsB } } } }, {}),
-    wsB,
-  );
-  assert.equal(
-    resolveWorkspaceDir(
-      {
-        config: {},
-        runtime: { agent: { resolveAgentWorkspaceDir: () => wsC } },
-      },
-      { agentId: "main" },
-    ),
-    wsC,
-  );
-  assert.throws(() => resolveWorkspaceDir({
-    config: { agents: { defaults: { workspace: wsB } } },
-    runtime: { agent: { resolveAgentWorkspaceDir() { throw new Error("boom"); } } },
-  }, { agentId: "child" }), /boom/);
-  assert.throws(() => resolveWorkspaceDir({}, {}), /Unable to resolve/);
-  assert.throws(() => resolveWorkspaceDir({
-    config: { agents: { defaults: { workspace: wsB }, entries: { other: { workspace: wsC } } } },
-  }, { agentId: "main" }), /Unable to resolve/);
-  assert.equal(resolveWorkspaceDir({
-    config: { agents: { defaults: { workspace: wsB }, entries: { other: { workspace: wsC } } } },
-  }, { agentId: "other" }), wsC);
-  assert.equal(resolveWorkspaceDir({
-    config: { agents: { defaults: { workspace: wsB } } },
-    runtime: { agent: { resolveAgentWorkspaceDir: (_, id) => id === "other" ? wsC : wsB } },
-  }, { agentId: "other" }), wsC);
+test("cancellation stops an in-flight call and a late response cannot recreate the old session", async t => {
+  const entered = Promise.withResolvers();
+  const provider = Promise.withResolvers();
+  const app = fixture(t).boot({ complete: () => { entered.resolve(); return provider.promise; } });
+  await app.interview({ steps: answers.slice(0, -1) });
+  const data = answers.at(-1);
+  const pending = app.execute(tool, data);
+  await entered.promise;
+  assert.equal((await app.execute(tool, data)).step, 8);
+  assert.equal(app.calls.length, 1);
+  await app.cmd("cancel");
+  await app.cmd("init");
+  const replacement = await app.session();
+  assert.equal(app.calls[0].signal.aborted, true);
+  provider.resolve({ text: JSON.stringify(candidate()) });
+  assert.equal((await pending).ok, false);
+  assert.deepEqual(await app.session(), replacement);
+  assert.equal(await app.record(), undefined);
+});
+
+test("warm restart never infers an orphaned payment from an empty in-process map", async t => {
+  const { boot } = fixture(t);
+  const entered = Promise.withResolvers();
+  const initial = boot({ complete: async () => { entered.resolve(); return new Promise(() => {}); } });
+  await initial.interview({ steps: answers.slice(0, -1) });
+  const data = answers.at(-1);
+  const pending = initial.execute(tool, data);
+  await entered.promise;
+  const resumed = boot();
+  assert.equal((await resumed.advance({ action: "draft" })).code, "already_running");
+  initial.dispose();
+  await pending;
+  assert.equal((await resumed.execute(tool, data)).step, 8);
+  assert.equal(resumed.calls.length, 0);
 });

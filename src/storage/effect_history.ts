@@ -14,7 +14,6 @@ export class EffectHistory {
 
   async find(record: StoredPersonaRecordV2, eventId: string): Promise<CommittedEventRecord | undefined> {
     if (Object.hasOwn(record.committed_events, eventId)) return record.committed_events[eventId];
-    if (Object.keys(record.committed_events).length < MAX_COMMITTED_EVENTS) return undefined;
     const value = await this.archive.lookup(archiveKey(record.workspace_key, eventId));
     if (value === undefined) return undefined;
     if ("transition_event_id" in value && value.transition_event_id === eventId) return value;

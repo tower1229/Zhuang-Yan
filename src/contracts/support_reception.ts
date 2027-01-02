@@ -29,10 +29,10 @@ export function parseClosenessPreference(value: unknown): SupportReceptionMode["
 }
 
 export function nextMissingSupportField(
-  mode: Partial<SupportReceptionMode>,
+  changes: Partial<Record<keyof SupportReceptionMode, string | null>>,
 ): keyof SupportReceptionMode | null {
   for (const field of SUPPORT_MODE_ORDER) {
-    if (!mode[field]) return field;
+    if (changes[field] === undefined) return field;
   }
   return null;
 }
@@ -46,26 +46,42 @@ export interface SupportBlock {
 }
 
 // A hidden line still ends a list. Never join real fields across examples or comments.
-function* visibleLines(text: string): Generator<string> {
+export interface DocumentLine {
+  raw: string;
+  visible: string;
+  start: number;
+  end: number;
+  eol: string;
+}
+
+export function scanLines(text: string): DocumentLine[] {
+  let start = text.startsWith("\uFEFF") ? 1 : 0;
+  const result: DocumentLine[] = [];
   let fence = "";
   let comment = false;
-  for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+  while (start < text.length) {
+    const newline = text.indexOf("\n", start);
+    const end = newline < 0 ? text.length : newline + 1;
+    const width = newline < 0 ? 0 : text[newline - 1] === "\r" ? 2 : 1;
+    const line = text.slice(start, end - width);
+    let visible = line;
     const marker = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence) {
       if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
-      yield "";
+      visible = "";
     } else if (!comment && marker) {
       fence = marker;
-      yield "";
+      visible = "";
     } else if (comment || line.includes("<!--")) {
       const hidden = comment || line.trimStart().startsWith("<!--");
       for (const token of line.matchAll(/<!--|-->/g)) comment = token[0] === "<!--";
       // A comment after a scalar does not make an invalid field or version disappear.
-      yield hidden ? "" : line;
-    } else {
-      yield line;
+      if (hidden) visible = "";
     }
+    result.push({ raw: line, visible, start, end, eol: text.slice(end - width, end) });
+    start = end;
   }
+  return result;
 }
 
 function normalizedToken(token: string): string {
@@ -74,6 +90,13 @@ function normalizedToken(token: string): string {
 
 /** OpenClaw's v1 USER.md binding. Only known enums and fixed diagnostics leave this parser. */
 export function parseSupportReceptionBlock(text: string): SupportBlock {
+  return scanSupport(scanLines(text)).result;
+}
+
+export function scanSupport(lines: DocumentLine[]) {
+  const spans = new Map<string, DocumentLine[]>();
+  const remember = (key: string, line: DocumentLine) => spans.set(key, [...spans.get(key) ?? [], line]);
+  const finish = (result: SupportBlock) => ({ result, spans });
   const preferences: Partial<SupportReceptionMode> = {};
   const seen = new Set<string>();
   let found = false;
@@ -82,9 +105,11 @@ export function parseSupportReceptionBlock(text: string): SupportBlock {
   let duplicate = false;
   let invalid = false;
   let legacy = false;
-  for (const line of visibleLines(text)) {
+  for (const row of lines) {
+    const line = row.visible;
     if (/^-[ \t]+Support reception mode[ \t]*:[ \t]*$/i.test(line)) {
-      if (found) return { preferences: {}, diagnostic: "multiple_blocks" };
+      remember('$header', row);
+      if (found) return finish({ preferences: {}, diagnostic: "multiple_blocks" });
       found = active = true;
       legacy = line !== "- Support reception mode:";
       continue;
@@ -97,6 +122,7 @@ export function parseSupportReceptionBlock(text: string): SupportBlock {
     }
     const key = normalizedToken(child[1]);
     if (key !== "version" && !Object.hasOwn(SUPPORT_MODE_VALUES, key)) continue;
+    remember(key, row);
     const value = normalizedToken(child[2]);
     if (line !== `  - ${key}: ${value}`) legacy = true;
     if (key === "version") {
@@ -114,10 +140,10 @@ export function parseSupportReceptionBlock(text: string): SupportBlock {
     }
     seen.add(key);
   }
-  if (!found) return { preferences, diagnostic: "absent" };
-  if (invalidVersion) return { preferences: {}, diagnostic: "invalid_version" };
-  if (duplicate) return { preferences, diagnostic: "duplicate_field" };
-  if (invalid) return { preferences, diagnostic: "invalid_field" };
-  if (!Object.keys(preferences).length) return { preferences, diagnostic: "no_fields" };
-  return { preferences, diagnostic: legacy ? "noncanonical" : "ok" };
+  if (!found) return finish({ preferences, diagnostic: "absent" });
+  if (invalidVersion) return finish({ preferences: {}, diagnostic: "invalid_version" });
+  if (duplicate) return finish({ preferences, diagnostic: "duplicate_field" });
+  if (invalid) return finish({ preferences, diagnostic: "invalid_field" });
+  if (!Object.keys(preferences).length) return finish({ preferences, diagnostic: "no_fields" });
+  return finish({ preferences, diagnostic: legacy ? "noncanonical" : "ok" });
 }

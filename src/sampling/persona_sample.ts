@@ -5,68 +5,16 @@ import type {
 } from "../types/persona_contract";
 import { drawDisposition } from "./disposition";
 import { drawCity } from "./cities";
-
-type Option = [zh: string, en: string, affinity?: string, domain?: Domain];
-type Domain = "craft" | "performance" | "analysis" | "observation";
-type Activity = [zh: string, en: string, affinity: string, domain: Domain];
-
-const work: Activity[] = [
-  ["钟表维修", "watch repair", "IST", "craft"], ["木工", "woodworking", "SP", "craft"],
-  ["服装制版", "pattern cutting", "SJ", "craft"], ["印刷校色", "print calibration", "IS", "observation"],
-  ["园艺", "horticulture", "SF", "observation"], ["建筑测绘", "building surveys", "ST", "observation"],
-  ["图书编目", "library cataloguing", "IJ", "analysis"], ["食品检测", "food testing", "TJ", "analysis"],
-  ["物流调度", "dispatch planning", "ETJ", "analysis"], ["舞台灯光", "stage lighting", "EN", "performance"],
-  ["录音剪辑", "audio editing", "INP", "performance"], ["活动主持", "event hosting", "EF", "performance"],
-];
-const school: Activity[] = [
-  ["校刊", "school magazine", "NF", "observation"], ["校队", "school team", "ES", "performance"],
-  ["校园广播", "school radio", "EF", "performance"], ["科学社", "science club", "NT", "analysis"],
-  ["手工社", "craft club", "SP", "craft"], ["班级图书角", "class library", "IJ", "analysis"],
-];
-const environments: Option[] = [
-  ["临街的窗", "street-facing window"], ["顶楼", "top floor"], ["带院子", "courtyard"],
-  ["窄阳台", "narrow balcony"], ["斜屋顶", "sloping roof"], ["老街", "old quarter"],
-  ["菜场旁", "near a market"], ["学校对面", "opposite a school"], ["小公园边", "beside a park"],
-];
-// Seven per domain leave at least one choice after six recent hobbies.
-const hobbies: Activity[] = [
-  ["篆刻", "seal carving", "I", "craft"], ["拼布", "quilting", "S", "craft"],
-  ["纸模型", "paper models", "J", "craft"], ["旧物改造", "upcycling", "P", "craft"],
-  ["陶艺", "pottery", "F", "craft"], ["手工装订", "bookbinding", "IS", "craft"],
-  ["烘焙", "baking", "SJ", "craft"],
-  ["魔术", "magic tricks", "EP", "performance"], ["合唱", "choir", "EF", "performance"],
-  ["口琴", "harmonica", "I", "performance"], ["即兴剧", "improv", "NP", "performance"],
-  ["打击乐", "percussion", "S", "performance"], ["配音", "voice acting", "N", "performance"],
-  ["街舞", "street dance", "E", "performance"],
-  ["围棋", "go puzzles", "IJ", "analysis"], ["数独", "sudoku", "T", "analysis"],
-  ["定向越野", "orienteering", "EP", "analysis"], ["象棋", "chess", "J", "analysis"],
-  ["策略桌游", "strategy games", "ET", "analysis"], ["机械谜盒", "puzzle boxes", "S", "analysis"],
-  ["推理小说", "mystery novels", "N", "analysis"],
-  ["观鸟", "birdwatching", "I", "observation"], ["天文观测", "stargazing", "N", "observation"],
-  ["速写", "sketching", "P", "observation"], ["植物拓印", "botanical prints", "F", "observation"],
-  ["街头摄影", "street photography", "E", "observation"], ["自然笔记", "nature journaling", "J", "observation"],
-  ["采集环境音", "field recording", "S", "observation"],
-];
-const origins: Option[] = [
-  ["一次搬家", "a move"], ["停电", "power cut"], ["第一次登台", "first performance"],
-  ["修车铺", "repair shop"], ["旧相册", "old photo album"], ["失约", "missed appointment"],
-  ["一场误会", "a misunderstanding"], ["旧车站", "old station"], ["落选", "rejection"],
-  ["第一次独自", "first solo"], ["临时搭档", "temporary partner"], ["借来的", "borrowed"],
-];
-const aesthetics: Option[] = [
-  ["粗陶", "stoneware"], ["几何纹", "geometric patterns"], ["旧铜", "aged brass"],
-  ["靛蓝", "indigo"], ["磨砂玻璃", "frosted glass"], ["格纹", "checks"],
-  ["原木", "untreated wood"], ["黑白线条", "monochrome lines"], ["亮橙", "bright orange"],
-];
+import { catalog, type Anchor } from "./catalog";
 
 const WINDOW = 3;
 
-export function resolveAgeBand(age?: number): PersonaAgeBand {
-  if (age === undefined || !Number.isFinite(age)) return "early_career";
-  if (age <= 22) return "campus";
-  if (age <= 30) return "early_career";
-  if (age <= 45) return "mid_career";
-  return "senior";
+export function resolveAgeBand(age: number): PersonaAgeBand {
+  if (!Number.isInteger(age) || age < 16 || age > 99) throw new Error("Age must be 16–99");
+  if (age <= 22) return "16-22";
+  if (age <= 30) return "23-30";
+  if (age <= 45) return "31-45";
+  return "46-99";
 }
 
 function history(record?: StoredPersonaRecordV2): SampleHistoryEntry[] {
@@ -75,39 +23,55 @@ function history(record?: StoredPersonaRecordV2): SampleHistoryEntry[] {
   return city ? [{ home_city: city }] : [];
 }
 
-export function drawSample(state: InterviewSessionState, record?: StoredPersonaRecordV2, diskCity?: string): PersonaSample {
+export function eligible(pool: readonly Anchor[], recent: string[][]): readonly Anchor[] {
+  if (!pool.length) throw new Error("Empty sampling pool");
+  for (let depth = recent.length; depth > 0; depth--) {
+    const used = new Set(recent.slice(0, depth).flat());
+    const available = pool.filter(([id, zh, en]) => !used.has(id) && !used.has(zh) && !used.has(en));
+    if (available.length) return available;
+  }
+  return pool;
+}
+
+export function drawSample(state: InterviewSessionState, record?: StoredPersonaRecordV2): PersonaSample {
   const recent = history(record);
-  const cities = recent.map((entry) => entry.home_city);
-  const currentCity = record?.contract.identity.home_city ?? diskCity;
-  if (currentCity && !cities.includes(currentCity)) cities.unshift(currentCity);
   const language = state.interview_language;
-  const index = language === "zh" ? 0 : 1;
-  function choose<T extends Option>(field: Exclude<keyof PersonaAnchors, "disposition">, options: T[]): T {
-    const used = new Set(recent.flatMap(({ anchors }) => anchors?.[field] ?? []));
-    const available = options.filter(([zh, en]) => !used.has(zh) && !used.has(en));
-    // One ticket per option plus one per matching trait. These are creative
-    // preferences, not predictions about what a personality type can do.
-    const weighted = available.flatMap((option) => {
-      const matches = [...(option[2] ?? "")].filter((trait) => state.persona_mbti?.includes(trait));
-      return Array<T>(1 + matches.length).fill(option);
+  const index = language === "zh" ? 1 : 2;
+  function choose(field: Exclude<keyof PersonaAnchors, "disposition" | "ids" | "tension">, pool: readonly Anchor[]) {
+    const used = recent.map(({ anchors }) => {
+      const item = anchors?.ids?.[field] ?? anchors?.[field];
+      return item ? [item].flat() : [];
+    });
+    const allowed = eligible(pool, used);
+    const weighted = allowed.flatMap((option) => {
+      const matches = [...(option[3] ?? "")].filter((trait) => state.persona_mbti?.includes(trait));
+      return Array<Anchor>(1 + matches.length).fill(option);
     });
     return weighted[randomInt(weighted.length)];
   }
-  const ageBand = resolveAgeBand(state.persona_age);
-  const job = choose("occupation", ageBand === "campus" ? school : work);
-  const related = choose("hobbies", hobbies.filter((item) => item[3] === job[3]));
-  const independent = choose("hobbies", hobbies.filter((item) => item[3] !== job[3]));
+  const band = resolveAgeBand(state.persona_age!);
+  const job = choose("occupation", band === "16-22" ? [...catalog.school, ...catalog.work] : catalog.work);
+  const skill = job[4]!;
+  const related = choose("hobbies", catalog.hobbies.filter((item) => item[4] === skill));
+  const other = choose("hobbies", catalog.hobbies.filter((item) => item[4] !== skill));
+  const environment = choose("environment", catalog.environments);
+  const origin = choose("origin", catalog.origins);
+  const aesthetic = choose("aesthetic", catalog.aesthetics);
+  const timezone = state.user_facts.timezone ?? undefined;
+  const cities = recent.map((entry) => entry.home_city);
+  const home = record?.contract.identity.home_city;
+  if (home && !cities.includes(home)) cities.unshift(home);
   return {
     baseline: record?.revision ?? 0,
-    ...(state.requested_city ?? drawCity(cities, language, undefined, state.user_facts?.timezone, state.city_pool)),
-    age_band: ageBand,
-    occupation: job[index],
-    shared_skill: job[3],
-    environment: choose("environment", environments)[index],
-    hobbies: [related[index], independent[index]],
-    origin: choose("origin", origins)[index],
-    ...drawDisposition(state.persona_mbti ?? "", job[3], index, recent.flatMap((entry) => entry.anchors ?? [])),
-    aesthetic: choose("aesthetic", aesthetics)[index],
+    ...(state.requested_city ?? drawCity(cities, language, undefined, timezone, state.city_pool)),
+    ids: {
+      occupation: state.occupation ? undefined : job[0], environment: environment[0], hobbies: [related[0], other[0]],
+      origin: origin[0], aesthetic: aesthetic[0],
+    },
+    age_band: band, occupation: state.occupation ?? job[index], shared_skill: skill,
+    environment: environment[index], hobbies: [related[index], other[index]], origin: origin[index],
+    ...drawDisposition(state.persona_mbti ?? "", skill, index === 1 ? 0 : 1, recent.flatMap((entry) => entry.anchors ?? [])),
+    aesthetic: aesthetic[index],
   };
 }
 
@@ -119,7 +83,7 @@ export function checkSampleBaseline(sample: PersonaSample | undefined, record?: 
 }
 
 export function nextHistory(sample: PersonaSample, current?: StoredPersonaRecordV2): SampleHistoryEntry[] {
-  const { baseline, shared_skill, age_band, occupation, environment, hobbies, origin, tension, aesthetic, disposition, ...home } = sample;
-  const anchors = { occupation, environment, hobbies, origin, tension, aesthetic, ...(disposition && { disposition }) };
+  const { baseline, shared_skill, age_band, ids, occupation, environment, hobbies, origin, tension, aesthetic, disposition, ...home } = sample;
+  const anchors = { ids, occupation, environment, hobbies, origin, tension, aesthetic, ...(disposition && { disposition }) };
   return [{ ...home, anchors }, ...history(current)].slice(0, WINDOW);
 }

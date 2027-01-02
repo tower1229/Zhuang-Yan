@@ -1,0 +1,33 @@
+{
+  "writer": "6daa461:src/profile/workspace_files.ts#planInitialization",
+  "card": "- Name: Maya\n- Age: 28\n- Creature: Human\n- Vibe: dry wit\n- Emoji: 🍐\n- Gender: female\n- City: Wuxi\n- Home Country: CN\n- Home Timezone: Asia/Shanghai\n- Language: en\n- MBTI: ISFP\n",
+  "snapshot": {
+    "profile_text": "# PERSONA_PROFILE\n\n## Meta\n- schema_version: 1.0\n- home_city: Wuxi\n- home_country: CN\n- home_timezone: Asia/Shanghai\n- primary_language: en\n\n## Identity\n- display_name: Maya\n- age: 28\n- gender: female\n- mbti: ISFP\n- occupation_style: printmaker\n\n## Soul\n- temperament: reflective\n\n## Stable Memory\n\n## Daily Rhythm Tendencies\n\n## Appearance Tendencies\n\n## Scene Anchors\n\n## Constraint Rules\n",
+    "soul_text": "Keep a drawer of hand-cut type.\n",
+    "memory_text": "<!-- PERSONA-SKILL:MEMORY:BEGIN -->\nold approved block\n<!-- PERSONA-SKILL:MEMORY:END -->"
+  },
+  "pending": {
+    "mode": "init",
+    "interview": {
+      "session_key": "agent:main:main",
+      "id": "approved-v2-example"
+    },
+    "draft_digest": "a6b8db9576dce9b2dd552f7aa5f6a629069f1f946a73f355aa2a4fed7f137e94",
+    "remaining": [
+      "persona/PERSONA_PROFILE.md",
+      "SOUL.md",
+      "MEMORY.md",
+      "USER.md",
+      "IDENTITY.md"
+    ],
+    "previous_digests": {
+      "persona/PERSONA_PROFILE.md": "missing",
+      "SOUL.md": "missing",
+      "MEMORY.md": "missing",
+      "USER.md": "missing",
+      "IDENTITY.md": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "identity_text": "- Name: Maya\n- Creature: Human\n- Vibe: dry wit\n- Emoji: 🍐\n- Age: 28\n- Gender: female\n- City: Wuxi\n- Home Country: CN\n- Home Timezone: Asia/Shanghai\n- Language: en\n- MBTI: ISFP\n",
+    "user_text": "- Name: Ariel\n"
+  }
+}

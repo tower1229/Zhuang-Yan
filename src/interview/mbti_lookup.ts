@@ -87,13 +87,27 @@ export function readMbtiReferenceMarkdown(
   }
 }
 
-export function readSoulTemplateMarkdown(
-  pluginRootDir: string = resolvePluginRootDir(),
-): string | undefined {
-  const filePath = path.join(pluginRootDir, "references", "runtime-context", "SOUL.template.md");
-  try {
-    return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : undefined;
-  } catch {
-    return undefined;
+export const CREATIVE_KEYS = [
+  "runtime_tone_profile", "frontstage_expression_rules", "emotion_patterns", "aesthetic_preferences",
+  "default_solitude_state", "social_patterns", "usage_guardrails",
+] as const;
+
+export function personalityMaterial(code: string, root = resolvePluginRootDir()) {
+  const text = readMbtiReferenceMarkdown(code, root);
+  if (!text) throw new Error("Missing personality material");
+  const fields = new Map<string, string[]>();
+  let lines: string[] | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^([a-z_]+):$/.exec(line);
+    if (match) {
+      if (fields.has(match[1])) throw new Error("Duplicate personality field");
+      fields.set(match[1], lines = []);
+    } else if (line && !line.startsWith("  ")) lines = undefined;
+    else if (line) lines?.push(line);
   }
+  return Object.fromEntries(CREATIVE_KEYS.map((key) => {
+    const data = fields.get(key)?.join("\n").trimEnd();
+    if (!data) throw new Error(`Missing ${code} ${key}`);
+    return [key, data];
+  }));
 }

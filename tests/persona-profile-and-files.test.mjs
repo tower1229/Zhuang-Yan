@@ -17,14 +17,8 @@ const {
   patchIdentityManagedFields,
   patchIdentityRelocation,
 } = require("../dist/src/profile/identity_card.js");
-const {
-  atomicWriteTextFile,
-  inspectWorkspaceFiles,
-  planInitialization,
-  writeInitializationTarget,
-  writeProfile,
-  writeRelocation,
-} = require("../dist/src/profile/workspace_files.js");
+const { replaceTarget, readTarget, WORKSPACE_TARGET_PATHS } = require("../dist/src/profile/workspace_files.js");
+const { patchUser, planUserUpdate, inspectUser } = require("../dist/src/profile/user_file.js");
 const { MAX_USER_MD_BYTES } = require("../dist/src/contracts/support_reception.js");
 const { buildValidDraftFiles } = await import("./helpers/persona-draft-fixture.mjs");
 
@@ -41,11 +35,11 @@ test("a failed replacement reports both the write error and any unremoved tempor
     staged = source;
     throw writeError;
   });
-  t.mock.method(fs, "rmSync", (file, options) => {
+  t.mock.method(fs, "unlinkSync", (file, options) => {
     if (file === staged) throw cleanupError;
     return remove(file, options);
   });
-  assert.throws(() => atomicWriteTextFile(target, "draft"), (error) => {
+  assert.throws(() => replaceTarget(dir, "USER.md", readTarget(dir, "USER.md"), "draft"), (error) => {
     assert.ok(error instanceof AggregateError);
     assert.deepEqual(error.errors, [writeError, cleanupError]);
     assert.match(error.message, /replace failed/);
@@ -114,7 +108,7 @@ test("IDENTITY.md rebuild preserves Avatar/AvatarsDir/third-party lines without 
   ].join("\n");
 
   const rebuilt = patchIdentityManagedFields(existing, {
-    name: "Clara",
+    name: "Clara", creature: "human", vibe: "calm", emoji: "🌻",
     age: "29",
     gender: "Female",
     city: "杭州",
@@ -134,65 +128,10 @@ test("IDENTITY.md rebuild preserves Avatar/AvatarsDir/third-party lines without 
   assert.doesNotMatch(rebuilt, /🌧️/);
 });
 
-test("Initialization and evolution projections keep MEMORY/USER/SOUL unlocked", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-files-"));
-  try {
-    const files = buildValidDraftFiles();
-    const contract = buildPersonaContractFromProfile(
-      parsePersonaProfileMarkdown(files["persona/PERSONA_PROFILE.md"]),
-    );
-
-    // Pre-existing Avatar in IDENTITY.md before initialization
-    fs.writeFileSync(
-      path.join(tmpDir, "IDENTITY.md"),
-      "- Avatar: avatars/preexisting.png\n- AvatarsDir: avatars/\n",
-      "utf8",
-    );
-
-    files["IDENTITY.md"] += "- Avatar: {avatar image path}\n";
-    const plan = planInitialization(tmpDir, files, "init", { session_key: "test", id: "1" });
-    const record = { contract, revision: 1, updated_at: "2026-12-26T00:00:00.000Z" };
-    assert.equal(plan.remaining.length, 5);
-    for (const target of plan.remaining) {
-      writeInitializationTarget(tmpDir, target, record, {
-        profile_text: files["persona/PERSONA_PROFILE.md"],
-        soul_text: files["SOUL.md"],
-        memory_text: files["MEMORY.md"],
-      }, plan);
-    }
-    assert.doesNotMatch(fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"), /avatar image path/);
-    assert.match(
-      fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"),
-      /^- Avatar: avatars\/preexisting\.png$/m,
-    );
-
-    // Simulate OpenClaw agent editing MEMORY.md & USER.md
-    fs.appendFileSync(path.join(tmpDir, "MEMORY.md"), "\n- Agent note\n", "utf8");
-    const memoryBefore = fs.readFileSync(path.join(tmpDir, "MEMORY.md"), "utf8");
-
-    // Relocation sync touches only PERSONA_PROFILE.md and IDENTITY.md
-    const updatedContract = structuredClone(contract);
-    updatedContract.identity.home_city = "东京";
-    updatedContract.identity.home_timezone = "Asia/Tokyo";
-    writeProfile(tmpDir, { contract: updatedContract, revision: 2, updated_at: "2026-12-26T01:00:00.000Z" });
-    writeRelocation(tmpDir, { type: "relocation", city: "东京", timezone: "Asia/Tokyo" });
-    assert.match(fs.readFileSync(path.join(tmpDir, "persona/PERSONA_PROFILE.md"), "utf8"), /revision: 2/);
-    assert.match(fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"), /^- City: 东京$/m);
-    assert.match(fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"), /^- Home Timezone: Asia\/Tokyo$/m);
-    assert.match(
-      fs.readFileSync(path.join(tmpDir, "IDENTITY.md"), "utf8"),
-      /^- Avatar: avatars\/preexisting\.png$/m,
-    );
-    assert.equal(fs.readFileSync(path.join(tmpDir, "MEMORY.md"), "utf8"), memoryBefore);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
 test("Avatar fields are opaque user data even when the draft includes a non-empty or placeholder value", () => {
   const external = "* **Avatar:**  ./my  photo.png  \r\n- AvatarsDir: ./extras\r\n- Avatar:\r\n";
-  assert.throws(() => patchIdentityRelocation(external, { city: "杭州\n- Avatar: injected.png" }), /multiline/);
-  assert.throws(() => patchIdentityManagedFields(external, { vibe: "calm\r- Avatar: injected.png" }), /multiline/);
+  assert.throws(() => patchIdentityRelocation(external, { city: "杭州\n- Avatar: injected.png" }), /single-line/);
+  assert.throws(() => patchIdentityManagedFields(external, { vibe: "calm\r- Avatar: injected.png" }), /single-line/);
   for (const avatar of ["new.png", "{avatar image path}", "", undefined]) {
     const draft = { name: "Iris", avatar };
     const result = patchIdentityManagedFields("- Name: Old\r\n" + external, draft);
@@ -258,56 +197,6 @@ test("legacy fenced YAML, inline lists and indented rhythm blocks survive conver
   assert.equal(parsePersonaProfileMarkdown("  ").found, false);
 });
 
-test("R03 USER.md targeted patching preserves existing Notes and extra user sections while updating managed scalars and support mode", () => {
-  const { patchUserManagedFields } = require("../dist/src/profile/user_file.js");
-  const existing = [
-    "# USER.md - About Your Human",
-    "",
-    "- Name: OldLin",
-    "- What to call them: OldLin",
-    "- Pronouns: he/him",
-    "- Timezone: Asia/Shanghai",
-    "- Support reception mode:",
-    "  - closeness_preference: proactive",
-    "- Notes:",
-    "  - Career: 后端架构师，周三通常有发布窗口",
-    "  - Braces: 周五晚上去复诊调整牙套",
-    "  - Communication pitfalls: 讨厌空洞安抚",
-    "",
-    "## Custom Personal Section",
-    "- Coffee: 浅烘手冲",
-    "",
-  ].join("\n");
-
-  const draft = [
-    "- Name: Lin",
-    "- What to call them: Lin",
-    "- Pronouns: he/him",
-    "- Timezone: Asia/Tokyo",
-    "- Support reception mode:",
-    "  - expressiveness: low",
-    "  - pacing: slow",
-    "  - closeness_preference: reserved",
-    "  - emotional_intensity_tolerance: low",
-    "  - first_need_when_distressed: clarity_first",
-    "- Notes:",
-    "  - New note: 偏好短句",
-    "",
-  ].join("\n");
-
-  const patched = patchUserManagedFields(existing, draft);
-  assert.ok(patched.startsWith("- Name: Lin\n"), patched);
-  assert.doesNotMatch(patched, /# USER\.md - About Your Human/);
-  assert.match(patched, /^- Timezone: Asia\/Tokyo$/m);
-  assert.match(patched, /  - closeness_preference: reserved/);
-  assert.doesNotMatch(patched, /closeness_preference: proactive/);
-  assert.match(patched, /Career: 后端架构师，周三通常有发布窗口/);
-  assert.match(patched, /Braces: 周五晚上去复诊调整牙套/);
-  assert.match(patched, /Communication pitfalls: 讨厌空洞安抚/);
-  assert.match(patched, /New note: 偏好短句/);
-  assert.match(patched, /## Custom Personal Section\n- Coffee: 浅烘手冲/);
-});
-
 test("R04 MEMORY.md managed-block patching replaces only BEGIN/END block and preserves external OpenClaw memory before, after, and unmarked", () => {
   const { patchMemoryManagedBlock } = require("../dist/src/profile/memory_file.js");
   const draft = [
@@ -346,108 +235,64 @@ test("R04 MEMORY.md managed-block patching replaces only BEGIN/END block and pre
   assert.ok(patchedUnmarked.endsWith(unmarked));
 });
 
-test("R05 IDENTITY.md targeted patching strips legacy heading and blank line with zero leading blank line while preserving Avatar and Appearance", () => {
-  const existing = [
-    "# IDENTITY.md - Who Am I?",
-    "",
-    "- Name: OldName",
-    "- Creature: 旧身份",
-    "- Avatar: avatars/custom.png",
-    "- **Appearance:** 黑色短发，常穿灰蓝风衣",
-    "- Age: 25",
-    "- City: 上海",
-    "",
-  ].join("\n");
-
-  const patched = patchIdentityManagedFields(existing, {
-    name: "Clara",
-    creature: "装帧师",
-    vibe: "沉静利落",
-    emoji: "📖",
-    age: "30",
-    gender: "Female",
-    city: "杭州",
-    homeCountry: "中国",
-    homeTimezone: "Asia/Shanghai",
-    language: "中文",
-    mbti: "INFJ",
-  });
-
-  assert.ok(patched.startsWith("- Name: Clara\n"), `Expected line 1 to start with '- Name: Clara', got:\n${patched}`);
-  assert.doesNotMatch(patched, /# IDENTITY\.md - Who Am I\?/);
-  assert.match(patched, /^- Avatar: avatars\/custom\.png$/m);
-  assert.match(patched, /^- \*\*Appearance:\*\* 黑色短发，常穿灰蓝风衣$/m);
-  assert.match(patched, /^- City: 杭州$/m);
-
-  // Leading blank lines without legacy heading are also stripped on managed field patching
-  const withLeadingBlanks = "\n\n- Name: OldName\n- Avatar: avatars/custom.png\n";
-  const cleaned = patchIdentityManagedFields(withLeadingBlanks, { name: "Clara" });
-  assert.ok(cleaned.startsWith("- Name: Clara\n"), `Expected no leading blank lines, got:\n${cleaned}`);
+test("only visible profile declarations can reach a legacy adoption, export or diagnostic", () => {
+  const { validateProfile } = require("../dist/src/quality/profile_validation.js");
+  const source = buildValidDraftFiles()["persona/PERSONA_PROFILE.md"];
+  const edited = source.replace(/^- occupation_style: .*/m, "- occupation_style: 茶师 <!-- PRIVATE -->").replace("## Identity", [
+    "## Identity", "<!--", "- base_environment: HIDDEN", "## Soul", "-->",
+    "<!-- - routine_context: -->", "  - occupation_style: HIDDEN",
+    "MALFORMED_PRIVATE_LINE", "```yaml", "PRIVATE_YAML", "```",
+  ].join("\r\n"));
+  const result = validateProfile(edited, "legacy");
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.contract.identity.occupation_style, "茶师");
+  assert.equal(result.parseWarnings.length, 3);
+  assert.doesNotMatch(JSON.stringify(result), /HIDDEN|PRIVATE/);
+  assert.doesNotMatch(renderPersonaProfileMarkdown(result.contract), /HIDDEN|PRIVATE/);
+  for (const suffix of [
+    "<!-- unclosed\n- occupation_style: HIDDEN",
+    "<!-- outer\n<!-- inner -->\n- occupation_style: HIDDEN\n-->",
+    "- occupation_<!-- split -->style: HIDDEN",
+    "-->\n- occupation_style: HIDDEN",
+  ]) {
+    const invalid = source + "\n" + suffix;
+    const parsed = parsePersonaProfileMarkdown(invalid);
+    assert.equal(parsed.found, false);
+    assert.deepEqual(parsed.sections, {});
+    assert.deepEqual(parsed.parse_warnings, ["Ambiguous profile comment"]);
+    assert.ok(validateProfile(invalid, "legacy").errors.length > 0);
+  }
 });
 
-test("R14 patchUserManagedFields custom section spacing/idempotency, 256 KiB cap, and inspectWorkspaceFiles policies", (t) => {
-  const { patchUserManagedFields } = require("../dist/src/profile/user_file.js");
-  const draft = [
-    "- Name: Lin",
-    "- What to call them: Lin",
-    "- Pronouns: they/them",
-    "- Timezone: Asia/Shanghai",
-  ].join("\n");
+test("legacy adoption cannot override a visible version through a second fenced declaration", () => {
+  const { validateProfile } = require("../dist/src/quality/profile_validation.js");
+  const source = buildValidDraftFiles()["persona/PERSONA_PROFILE.md"];
+  const edited = source.replace("## Meta", "## Meta\n- schema_version: 7.0")
+    .replace("- schema_version: 1.0", "```yaml\nschema_version: 1.0\n```");
+  assert.ok(validateProfile(edited, "legacy").errors.includes("Duplicate profile keys or sections"));
+});
 
-  // 1. Leading blank lines + custom ## Custom Section -> single blank line separator & idempotent
-  const existing = "\n\n- Name: OldLin\n\n## Custom Section\n- Coffee: light roast\n";
-  const once = patchUserManagedFields(existing, draft);
-  assert.ok(once.startsWith("- Name: Lin\n"), once);
-  assert.match(once, /- Timezone: Asia\/Shanghai\n\n## Custom Section\n- Coffee: light roast\n$/);
-  assert.equal(patchUserManagedFields(once, draft), once);
-
-  // 2. Exceeding MAX_USER_MD_BYTES (256 KiB) throws
-  const oversized = `- Notes:\n  - ${"x".repeat(MAX_USER_MD_BYTES)}\n`;
-  assert.throws(() => patchUserManagedFields(oversized, draft), /256 KiB/);
-
-  // 3. inspectWorkspaceFiles policies match targeted patching contracts
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-r14-inspect-"));
+test("shared profile and identity accept one MiB of UTF-8 and reject one byte more", (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zy-file-limit-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const inspected = inspectWorkspaceFiles(dir);
-  const policyByPath = Object.fromEntries(inspected.map((entry) => [entry.path, entry.policy]));
-  assert.deepEqual(policyByPath, {
-    "persona/PERSONA_PROFILE.md": "managed_export",
-    "IDENTITY.md": "managed_fields_only",
-    "USER.md": "managed_fields_only",
-    "MEMORY.md": "managed_block_only",
-    "SOUL.md": "unlocked_seed",
-  });
+  for (const name of ["persona/PERSONA_PROFILE.md", "IDENTITY.md"]) {
+    const text = "茶" + " ".repeat(1024 * 1024 - Buffer.byteLength("茶"));
+    replaceTarget(dir, name, {}, text);
+    const current = readTarget(dir, name);
+    assert.equal(current.text, text);
+    assert.throws(() => replaceTarget(dir, name, current, text + " "), /size limit/);
+    fs.appendFileSync(path.join(dir, name), " ");
+    assert.throws(() => readTarget(dir, name), /size limit/);
+  }
 });
 
-test("R17 patchUserManagedFields deduplicates inline vs multiline Notes in both directions and is strictly idempotent", () => {
-  const { patchUserManagedFields } = require("../dist/src/profile/user_file.js");
-  const baseHeader = [
-    "- Name: Lin",
-    "- What to call them: Lin",
-    "- Pronouns: he/him",
-    "- Timezone: Asia/Shanghai",
-  ].join("\n");
-
-  // 1. Existing multiline Notes + draft inline Notes with same item -> no duplicate, idempotent
-  const existingMulti = `${baseHeader}\n- Notes:\n  - 偏好短句\n`;
-  const draftInlineSame = `${baseHeader}\n- Notes: 偏好短句\n`;
-  const merged1 = patchUserManagedFields(existingMulti, draftInlineSame);
-  assert.equal((merged1.match(/偏好短句/g) ?? []).length, 1, merged1);
-  assert.equal(patchUserManagedFields(merged1, draftInlineSame), merged1);
-
-  // 2. Existing multiline Notes + draft inline new note -> added once, second pass idempotent
-  const draftInlineNew = `${baseHeader}\n- Notes: 讨厌空洞安抚\n`;
-  const merged2 = patchUserManagedFields(existingMulti, draftInlineNew);
-  assert.equal((merged2.match(/讨厌空洞安抚/g) ?? []).length, 1, merged2);
-  assert.equal(patchUserManagedFields(merged2, draftInlineNew), merged2);
-
-  // 3. Existing inline Notes + draft multiline Notes with same item -> no duplicate, idempotent
-  const existingInline = `${baseHeader}\n- Notes: 偏好短句\n`;
-  const draftMultiSame = `${baseHeader}\n- Notes:\n  - 偏好短句\n  - 新增边界\n`;
-  const merged3 = patchUserManagedFields(existingInline, draftMultiSame);
-  assert.equal((merged3.match(/偏好短句/g) ?? []).length, 1, merged3);
-  assert.equal((merged3.match(/新增边界/g) ?? []).length, 1, merged3);
-  assert.equal(patchUserManagedFields(merged3, draftMultiSame), merged3);
+test("long malformed bullet spacing does not mask a later bold field or a colon in its value", () => {
+  const spaces = " ".repeat(384 * 1024);
+  const parsed = parsePersonaProfileMarkdown([
+    "## Identity", "-" + spaces + "malformed", "*" + spaces + "**occupation_style:** Studio: 画师",
+  ].join("\n"));
+  assert.equal(parsed.sections.identity.occupation_style, "Studio: 画师");
+  assert.deepEqual(parsed.parse_warnings, ['Ignored malformed line in section "identity"']);
 });
 
 test("shared PERSONA_PROFILE.md golden conformance fixture parses bold keys, star bullets, inline arrays, YAML fences, and rhythm JSON", () => {
@@ -458,6 +303,7 @@ test("shared PERSONA_PROFILE.md golden conformance fixture parses bold keys, sta
   assert.deepEqual(parsed.parse_warnings, []);
   const contract = buildPersonaContractFromProfile(parsed);
   const exp = golden.expected;
+  assert.doesNotMatch(JSON.stringify(contract), /HIDDEN/);
 
   assert.equal(contract.identity.home_city, exp.home_city);
   assert.equal(contract.identity.home_city_id, exp.home_city_id);
@@ -475,4 +321,70 @@ test("shared PERSONA_PROFILE.md golden conformance fixture parses bold keys, sta
   assert.equal(contract.appearance.default_outing_style, exp.default_outing_style);
   assert.deepEqual(contract.appearance.style_constraints, exp.style_constraints);
   assert.deepEqual(contract.scene.plausible_locations, exp.plausible_locations);
+});
+
+
+test("the regular write set excludes external memory", () => {
+  assert.deepEqual(WORKSPACE_TARGET_PATHS, ["persona/PERSONA_PROFILE.md", "SOUL.md", "USER.md", "IDENTITY.md"]);
+});
+
+test("BOM, line endings, comments, examples and arbitrary external fields survive scoped edits", () => {
+  const external = [
+    "# IDENTITY.md - Who Am I?", "", "~~~yaml", "- Name: example", "~~~",
+    "<!--", "- Name: secret", "-->", "> - Name: quoted", "    - Name: sample",
+    "- Avatar: ://invalid", "- Avatar: not/found", "- Custom: value  ", "",
+  ].join("\r\n");
+  const original = "\uFEFF" + external + "* **Name:** Iris\r\n";
+  const card = patchIdentityManagedFields(original, { name: "Éloïse" });
+  assert.equal(card, "\uFEFF" + external + "- Name: Éloïse\r\n");
+  assert.equal(patchIdentityManagedFields(card, { name: "Éloïse" }), card);
+  assert.deepEqual(extractIdentityFields(card), { name: "Éloïse" });
+  const user = patchUser(original, { fields: { name: "Yu", call_them: "U" } });
+  assert.ok(user.startsWith("\uFEFF"));
+  assert.ok(user.includes(external));
+  assert.equal(patchUser(user, { fields: { name: "Yu", call_them: "U" } }), user);
+  assert.throws(() => patchIdentityManagedFields(original + "- Name: More", { name: "A" }));
+  assert.throws(() => patchUser(original + "- Name: More", { fields: { name: "A" } }));
+  assert.throws(() => patchUser("- Name: me <!-- old -->", { fields: { name: "A" } }));
+});
+
+test("independent field edits and explicit clearing leave unselected fields and opaque children intact", () => {
+  const before = "\uFEFF- Name: Jo\r\n- Support reception mode:\r\n  - pacing: slow\r\n  - x.vendor:  保留 \r\n  - expressiveness: low\r\n- Notes: 朋友\r\n  - 原文  \r\n";
+  const after = patchUser(before, { fields: { name: null, pacing: "fast" } });
+  assert.equal(after, before.replace("Name: Jo", "Name:").replace("pacing: slow", "pacing: fast"));
+  assert.equal(patchUser(after, { fields: {} }), after);
+  assert.equal(patchUser(after, { fields: { pacing: null } }), after.replace("  - pacing: fast\r\n", ""));
+  for (const malformed of ["  - version: 2", "  - pacing: fast", "  - version: 1\n  - version: 1"]) {
+    assert.throws(() => patchUser("- Support reception mode:\n  - pacing: slow\n" + malformed, { fields: { pacing: "medium" } }));
+  }
+});
+
+test("Notes append has a count, is idempotent, and does not retain the existing body", () => {
+  for (const before of ["- Notes: 已有", "- Notes:\n  - 已有\n  - 私有信息\n\n# Custom\n"]) {
+    const duplicate = planUserUpdate(before, {}, "已有");
+    assert.equal(patchUser(before, duplicate), before);
+    for (const update of [planUserUpdate(before, {}, "新增"), planUserUpdate(before, {}, "已有", true)]) {
+      assert.ok(!JSON.stringify(update).includes("私有信息"));
+      const next = patchUser(before, update);
+      assert.equal(inspectUser(next).count(update.append.value), update.append.expected);
+      assert.equal(patchUser(next, update), next);
+    }
+  }
+  const limit = " ".repeat(MAX_USER_MD_BYTES);
+  assert.equal(patchUser(limit, { fields: {} }), limit);
+  assert.throws(() => patchUser(limit, planUserUpdate(limit, {}, "增")), /256 KiB/);
+});
+
+test("safe replacement compares the observed file identity and byte content before rename", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v3-write-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const name = "USER.md";
+  const target = path.join(dir, name);
+  fs.writeFileSync(target, "old");
+  const file = readTarget(dir, name);
+  fs.writeFileSync(target, "user");
+  assert.throws(() => replaceTarget(dir, name, file, "new"), /Concurrent/);
+  assert.equal(fs.readFileSync(target, "utf8"), "user");
+  assert.deepEqual(fs.readdirSync(dir), [name]);
+  assert.throws(() => readTarget(dir, "../USER.md"), /Unknown/);
 });

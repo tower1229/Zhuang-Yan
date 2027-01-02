@@ -1,7 +1,7 @@
 {
   "name": "persona-skill",
-  "description": "OpenClaw >=2026.12.21 persona lifecycle plugin and skill: MBTI-guided initialization, rebuild, authoritative PersonaContractV1 (openKeyedStoreV2), native after_tool_call evolution, Gateway RPCs, and deterministic quality gates.",
-  "version": "2.0.0",
+  "description": "Private OpenClaw persona interviews, user-reviewed drafts, and agent-led evolution.",
+  "version": "4.0.5",
   "author": "tower1229",
   "license": "MIT-0",
   "homepage": "https://github.com/tower1229/Zhuang-Yan#readme",
@@ -58,7 +58,8 @@
     "openclaw@2026.12.21": {
       "minimatch": "11.0.27",
       "npm": "12.2.3",
-      "parse5": "8.1.1"
+      "parse5": "8.1.1",
+      "ws": "8.23.4"
     }
   },
   "files": [

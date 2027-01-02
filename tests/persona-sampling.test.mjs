@@ -3,16 +3,14 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import test from "node:test";
 import { fixture } from "./helpers/runtime-fixture.mjs";
-import { commitInput, completeInterview, withSample } from "./helpers/interview.mjs";
-import { buildValidDraftFiles, buildRebuildDraftFiles } from "./helpers/persona-draft-fixture.mjs";
-
 const require = createRequire(import.meta.url);
 const { drawCity, lookupCity } = require("../dist/src/sampling/cities.js");
 const { drawSample, nextHistory, resolveAgeBand } = require("../dist/src/sampling/persona_sample.js");
-const advance = "persona_interview_advance";
+const { catalog } = require("../dist/src/sampling/catalog.js");
+const { eligible } = require("../dist/src/sampling/persona_sample.js");
 const profile = "persona/PERSONA_PROFILE.md";
 const home = lookupCity("CN/深圳市", "zh");
-const adult = { persona_age: 27, persona_mbti: "ENFP", interview_language: "zh", requested_city: home };
+const adult = { user_facts: {},  persona_age: 27, persona_mbti: "ENFP", interview_language: "zh", requested_city: home };
 
 test("the offline catalog resolves a real tuple, rejects ambiguity and relaxes only exhausted locations", () => {
   const rows = require("../assets/cities.json");
@@ -45,11 +43,10 @@ test("trait weights influence work, one hobby uses the same skill and one uses a
   assert.ok(random.mock.calls[0].arguments[0] > tickets);
   random.mock.mockImplementation((n) => n - 1);
   const other = drawSample(adult);
-  assert.equal(other.occupation, "活动主持");
-  assert.deepEqual(other.hobbies, ["街舞", "采集环境音"]);
-  assert.equal(drawSample({ ...adult, persona_age: 16 }).occupation, "班级图书角");
+  assert.equal(other.occupation, "气象观测");
+  assert.deepEqual(other.hobbies, ["记录潮汐", "设计迷宫"]);
+  assert.equal(drawSample({ ...adult, persona_age: 16 }).occupation, other.occupation);
 });
-
 test("three successful samples roll forward across languages, without retaining names, answers or prose", (t) => {
   t.mock.method(require("node:crypto"), "randomInt", () => 0);
   let record;
@@ -65,6 +62,7 @@ test("three successful samples roll forward across languages, without retaining 
       for (const key of ["home_city", "occupation", "environment", "origin", "tension", "aesthetic"]) {
         assert.notEqual(sample[key], old[key], key);
       }
+      assert.ok(sample.ids.hobbies.every(id => !old.ids.hobbies.includes(id)));
       assert.ok(sample.hobbies.every((hobby) => !old.hobbies.includes(hobby)));
     }
     const recent_samples = nextHistory(sample, record);
@@ -79,96 +77,13 @@ test("three successful samples roll forward across languages, without retaining 
   assert.equal(samples[0].occupation, samples[4].occupation);
 });
 
-test("slash override, restart, retry and rebuild use one durable draw per interview", async (t) => {
-  const { boot, ctx, workspaceDir, stores } = fixture(t);
-  const app = boot();
-  const command = (args) => app.command({ ...ctx, args });
-  await command("init --city CN/深圳市");
-  assert.match((await command("init --city CN/Atlantis")).text, /城市不存在/);
-  const state = await completeInterview(app.tools, { start: false });
-  assert.equal(state.sample.home_city, "深圳");
-  const reloaded = boot();
-  const status = await reloaded.execute(advance, { action: "status" });
-  assert.deepEqual(status.state.sample, state.sample);
-  assert.deepEqual(status.drafting.sample, state.sample);
-  assert.equal((await reloaded.execute(advance, { action: "set_user_facts", user_facts: {} })).ok, false);
-  assert.equal((await reloaded.submit()).ok, true);
-  const record = await reloaded.lifecycleService.getRecord(workspaceDir);
-  assert.deepEqual(record.recent_samples, nextHistory(state.sample));
-  await command("init --city 深圳");
-  const explicit = await completeInterview(app.tools, { start: false, mode: "rebuild" });
-  assert.equal(explicit.sample.home_city, "深圳");
-  await app.execute(advance, { action: "cancel" });
-  const start = await app.execute(advance, { action: "start", requestedCity: home, sampleForDraft: "forged" });
-  assert.equal(start.state.requested_city, undefined);
-  const options = { mode: "rebuild", human: "ENTP", name: "Clara", age: 30, closeness: "reserved" };
-  const second = await completeInterview(app.tools, { ...options, start: false });
-  assert.notEqual(second.sample.home_city, "深圳");
-  const other = app.factory({ ...ctx, sessionKey: "agent:main:second" });
-  await completeInterview(other, options);
-  const drafts = buildRebuildDraftFiles(buildValidDraftFiles());
-  assert.equal((await app.submit(drafts, true)).ok, true);
-  const older = await other.find((tool) => tool.name === advance).execute("check", { action: "preflight", draft: commitInput(drafts) });
-  assert.equal(older.details.code, "stale_sample");
-  const current = await app.lifecycleService.getRecord(workspaceDir);
-  assert.deepEqual(current.recent_samples, nextHistory(second.sample, record));
-  const stale = await app.stateStore.rebuildManagedRecord({ workspaceDir, sample: second.sample });
-  assert.equal(stale.code, "stale_sample");
-  assert.deepEqual(await stores.lifecycleStore.lookup(current.workspace_key), current);
-});
-
-test("legacy profiles seed city exclusion, and an older ready interview gets its sample once", async (t) => {
-  const { boot, workspaceDir, file, stores, ctx } = fixture(t);
-  const app = boot();
-  fs.mkdirSync(file("persona"));
-  fs.writeFileSync(file(profile), buildValidDraftFiles({ city: "深圳市" })[profile]);
-  assert.equal((await app.cmd("adopt")).ok, true);
-  const first = await completeInterview(app.tools, { mode: "rebuild" });
-  delete first.sample;
-  await stores.interviewStore.register("interview:" + ctx.sessionKey, first);
-  const upgraded = await app.execute(advance, { action: "status" });
-  assert.notEqual(upgraded.state.sample.home_city, "深圳");
-  assert.deepEqual((await boot().execute(advance, { action: "status" })).state.sample, upgraded.state.sample);
-  assert.equal((await app.lifecycleService.getRecord(workspaceDir)).recent_samples, undefined);
-});
-
-test("matching but forged facts, omitted anchors, personal notes and mechanical origins fail before approval", async (t) => {
-  const { boot, stores, ctx } = fixture(t);
-  const app = boot();
-  const state = await completeInterview(app.tools);
-  state.user_facts.name = "Lin";
-  state.user_facts.notes = "周五晚上去复诊调整牙套";
-  await stores.interviewStore.register("interview:" + ctx.sessionKey, state);
-  const check = (files) => app.execute(advance, { action: "preflight", draft: commitInput(files) });
-  const files = withSample(buildValidDraftFiles(), state);
-  const forged = withSample(buildValidDraftFiles(), { sample: { ...state.sample,
-    home_city: "Other", home_country: "Elsewhere", home_timezone: "Other/Place",
-    occupation: "other", environment: "other", aesthetic: "other", hobbies: ["other", "other"],
-    origin: "other", tension: "other",
-  } });
-  const bad = await check(forged);
-  for (const field of ["home_city", "home_country", "home_timezone", "occupation_style", "base_environment",
-    "aesthetic_bias", "plausible_activities"]) {
-    assert.ok(bad.errors.some((message) => message.includes(field)), field);
-  }
-  for (const [file, fact] of [[profile, "周五晚上去复诊调整牙套"], ["SOUL.md", "我每晚陪 Lin 聊天。"]]) {
-    const result = await check({ ...files, [file]: files[file] + "\n" + fact });
-    assert.match(result.errors.join(), /personal notes/);
-    assert.ok(!result.errors.join().includes(fact));
-  }
-  const wrongVersion = { ...files, [profile]: files[profile].replace("schema_version: 1.0", "schema_version: 2.0") };
-  assert.match((await check(wrongVersion)).errors.join(), /schema_version/);
-  assert.equal((await check(files)).ok, true);
-  assert.deepEqual(await stores.lifecycleStore.entries(), []);
-});
-
 test("opposite reception preferences leave the same draw unchanged, including linked costs and voice", (t) => {
   const random = t.mock.method(require("node:crypto"), "randomInt", () => 0);
-  const gentle = drawSample({ ...adult, support_reception_mode: {
+  const gentle = drawSample({ ...adult, user_facts: { ...adult.user_facts,
     expressiveness: "low", pacing: "slow", closeness_preference: "reserved",
     emotional_intensity_tolerance: "low", first_need_when_distressed: "emotion_first",
   } });
-  const direct = drawSample({ ...adult, support_reception_mode: {
+  const direct = drawSample({ ...adult, user_facts: { ...adult.user_facts,
     expressiveness: "high", pacing: "fast", closeness_preference: "proactive",
     emotional_intensity_tolerance: "high", first_need_when_distressed: "clarity_first",
   } });
@@ -198,77 +113,63 @@ test("confirmed timezone wins over conflicting host, explicit region and disambi
   assert.equal(drawCity([], "zh", host, "invalid").city_source, "host_timezone");
   assert.equal(lookupCity("US/Hastings", "zh"), undefined);
   for (const area of ["MN", "NE"]) assert.equal(lookupCity("US/" + area + "/Hastings", "zh").home_area, area);
-  const { boot, ctx } = fixture(t);
-  const app = boot();
-  const cmd = (args) => app.command({ ...ctx, args });
-  await cmd("init --region JP");
-  assert.match((await cmd("init --global --region US")).text, /单选/);
-  assert.match((await cmd("init --region ZZ")).text, /单选/);
-  assert.equal((await completeInterview(app.tools, { start: false })).sample.country_code, "JP");
-  await cmd("init --global");
-  assert.equal((await completeInterview(app.tools, { start: false })).sample.city_source, "global");
-  await cmd("init --city US/NE/Hastings");
-  const state = await completeInterview(app.tools, { start: false });
-  const draft = withSample(buildValidDraftFiles(), state);
-  const check = (files) => app.execute(advance, { action: "preflight", draft: commitInput(files) });
-  assert.equal((await check(draft)).ok, true);
-  const wrong = { ...draft, [profile]: draft[profile].replace("US/NE", "US/MN") };
-  assert.match((await check(wrong)).errors.join(), /base_environment/);
 });
 
-test("R08 age-aware sampling draws campus anchors for age <= 22, work anchors for age >= 23, and stays compatible with legacy recent_samples", (t) => {
-  assert.equal(resolveAgeBand(16), "campus");
-  assert.equal(resolveAgeBand(22), "campus");
-  assert.equal(resolveAgeBand(23), "early_career");
-  assert.equal(resolveAgeBand(30), "early_career");
-  assert.equal(resolveAgeBand(31), "mid_career");
-  assert.equal(resolveAgeBand(45), "mid_career");
-  assert.equal(resolveAgeBand(46), "senior");
-  assert.equal(resolveAgeBand(undefined), "early_career");
-
-  const schoolZh = new Set(["校刊", "校队", "校园广播", "科学社", "手工社", "班级图书角"]);
-  const workZh = new Set([
-    "钟表维修", "木工", "服装制版", "印刷校色", "园艺", "建筑测绘",
-    "图书编目", "食品检测", "物流调度", "舞台灯光", "录音剪辑", "活动主持",
-  ]);
-
-  for (const age of [16, 19, 22]) {
-    const sample = drawSample({ ...adult, persona_age: age });
-    assert.equal(sample.age_band, "campus");
-    assert.ok(schoolZh.has(sample.occupation), `age ${age} drew ${sample.occupation}`);
+test("age affects creative seeds but neither credentials nor exclusive campus membership", t => {
+  const rng = t.mock.method(require("node:crypto"), "randomInt", () => 0);
+  for (const [age, band] of [[16, "16-22"], [22, "16-22"], [23, "23-30"], [30, "23-30"],
+    [31, "31-45"], [45, "31-45"], [46, "46-99"], [99, "46-99"]]) {
+    assert.equal(resolveAgeBand(age), band);
   }
-  for (const age of [23, 28, 38, 52]) {
-    const sample = drawSample({ ...adult, persona_age: age });
-    assert.notEqual(sample.age_band, "campus");
-    assert.ok(workZh.has(sample.occupation), `age ${age} drew ${sample.occupation}`);
-  }
-
-  // Backward compatibility with legacy recent_samples lacking age_band / disposition
-  const legacyRecord = {
-    revision: 2,
-    contract: { identity: { home_city: "深圳" } },
-    recent_samples: [{ home_city: "深圳", anchors: { occupation: "钟表维修", hobbies: ["篆刻"] } }],
-  };
-  const next = drawSample({ ...adult, requested_city: undefined, persona_age: 27 }, legacyRecord);
-  assert.equal(next.age_band, "early_career");
-  assert.notEqual(next.home_city, "深圳");
-  assert.notEqual(next.occupation, "钟表维修");
+  for (const bad of [15, 100, 17.5, NaN]) assert.throws(() => resolveAgeBand(bad));
+  assert.equal(drawSample({ ...adult, persona_age: 20 }).ids.occupation, catalog.school[0][0]);
+  rng.mock.mockImplementation(n => n - 1);
+  assert.equal(drawSample({ ...adult, persona_age: 20 }).ids.occupation, catalog.work.at(-1)[0]);
+  assert.equal(drawSample({ ...adult, occupation: "未收录的自由创作" }).occupation, "未收录的自由创作");
 });
 
-test("external appearance is preserved and flagged on rebuild without exposing its content", async (t) => {
-  const { boot, file, ctx } = fixture(t);
-  fs.writeFileSync(file("IDENTITY.md"), "- **Appearance:** private detail\n");
+test("bilingual catalog covers every pool, six recent hobbies, legacy labels and fallback", () => {
+  for (const [key, count] of Object.entries({ work: 40, school: 16, environments: 24, hobbies: 40, origins: 24, aesthetics: 24 })) {
+    assert.equal(catalog[key].length, count);
+    for (const column of [0, 1, 2]) assert.equal(new Set(catalog[key].map(row => row[column])).size, count);
+  }
+  for (const domain of ["craft", "analysis", "observation", "performance"]) {
+    const entries = catalog.hobbies.filter(row => row[4] === domain);
+    assert.equal(entries.length, 10);
+    const previous = [[entries[0][0], entries[1][0]], [entries[2][1], entries[3][1]], [entries[4][2], entries[5][2]]];
+    assert.deepEqual(eligible(entries, previous), entries.slice(6));
+    assert.deepEqual(eligible(entries.slice(0, 6), previous), entries.slice(4, 6));
+  }
+});
+
+test("sample survives a restart and retries. A new draw is explicit and a failed request does not enter history", async t => {
+  const { boot } = fixture(t);
+  const failed = boot({ complete: async () => ({ text: "invalid" }) });
+  await failed.interview();
+  assert.equal((await failed.session()).synthesis.status, "failed");
+  const state = await failed.session();
+  assert.equal(await failed.record(), undefined);
+  failed.dispose();
+  const retry = boot();
+  await retry.generate();
+  assert.deepEqual((await retry.session()).sample, state.sample);
+  await retry.cmd("redraw");
+  assert.ok((await retry.session()).sample);
+  assert.equal(retry.calls.length, 4);
+  await retry.generate();
+  assert.equal((await retry.session()).sample.home_city, "无锡");
+  assert.equal((await retry.submit()).synchronized, true);
+  const record = await retry.record();
+  assert.equal(record.recent_samples.length, 1);
+  assert.ok(!JSON.stringify(record.recent_samples).includes("PRIVATE"));
+});
+
+test("existing external fields stay out of creative input, the identity writer and later changes", async t => {
+  const { boot, file } = fixture(t);
+  const external = "- Appearance: PRIVATE_EXTERNAL\r\n- Avatar: missing.jpg\r\n- Avatar: ???\r\n";
+  fs.writeFileSync(file("IDENTITY.md"), external);
   const app = boot();
-  const state = await completeInterview(app.tools, { mode: "rebuild" });
-  const draft = withSample(buildValidDraftFiles(), state);
-  const res = await app.execute(advance, { action: "preflight", draft: commitInput(draft) });
-  assert.match(res.warnings.join(), /外观/);
-  assert.doesNotMatch(res.warnings.join(), /private detail/);
-  const result = await app.submit(buildValidDraftFiles(), true);
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.match(result.warnings.join(), /外观/);
-  const context = await app.hooks.get("before_prompt_build")({ prompt: "你好" }, { workspaceDir: ctx.workspaceDir, agentId: "main" });
-  assert.match(context.prependSystemContext, /Never treat historical permission/);
-  assert.notEqual((await app.cmd("status")).last_draw.source, "user_timezone", "skipped profile has no user timezone");
-  assert.match(fs.readFileSync(file("IDENTITY.md"), "utf8"), /private detail/);
+  const record = await app.initialize({ init: "init --city CN/无锡" });
+  assert.ok(fs.readFileSync(file("IDENTITY.md"), "utf8").endsWith(external));
+  assert.ok(!JSON.stringify([record, app.calls]).includes("PRIVATE_EXTERNAL"));
 });

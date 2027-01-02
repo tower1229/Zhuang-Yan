@@ -5,7 +5,6 @@ import { parseSupportReceptionBlock } from "../contracts/support_reception";
 import { isPlainRecord } from "../lib/guards";
 import { PERSONA_PLUGIN_ID } from "../plugin_metadata";
 import { readWorkspaceUser } from "../profile/workspace_files";
-import { pendingLocation } from "../storage/projection_recovery";
 import type { StoredPersonaRecordV2 } from "../types/persona_contract";
 import { INTERACTION_MARKER, withInteractionGuidance } from "./interaction_request";
 import { privateTurn, toolOwner, type PromptContext } from "./interaction_scope";
@@ -33,11 +32,10 @@ type Turn = {
 // Keep only the scope rule in the stable prefix, never a selected preference.
 export const TURN_BOUNDARY = "Interaction defaults apply only to the user message they accompany. Ignore all previous preference blocks, including when this message has none.";
 
-export function registerInteractionContext(api: OpenClawPluginApi, ownerDeviceId: string) {
+export function registerInteractionContext(api: OpenClawPluginApi, ownerDeviceId: string, enabled: boolean) {
   const policy = () => api.config?.plugins?.entries?.[PERSONA_PLUGIN_ID]?.hooks;
   const permitted = () => policy()?.allowPromptModification !== false && policy()?.allowConversationAccess !== false;
-  if (!permitted()) return;
-  const requestHook = policy()?.allowModelRequest === true;
+  const requestHook = enabled && permitted() && policy()?.allowModelRequest === true;
 
   const turns = new Map<string, Turn>();
   function state(runId: string): Turn {
@@ -93,9 +91,7 @@ export function registerInteractionContext(api: OpenClawPluginApi, ownerDeviceId
   }
 
   function prepare(ctx: PromptContext, record: StoredPersonaRecordV2): string | undefined {
-    const recovery = record.projection_recovery;
-    if (!permitted() || record.pending_initialization || recovery.pending_profile ||
-        pendingLocation(record) || recovery.profile_synced_revision !== record.revision) return;
+    if (!enabled || !permitted()) return;
     try {
       const owner = ctx.runId ? turns.get(ctx.runId)?.owner : undefined;
       if (!ctx.workspaceDir || !path.isAbsolute(ctx.workspaceDir) ||
@@ -118,9 +114,12 @@ export function registerInteractionContext(api: OpenClawPluginApi, ownerDeviceId
       }
       return [TURN_BOUNDARY, guidance, "[/PERSONA_INTERACTION_V1]"].join("\n");
     } catch {
-      // A stale audience or unavailable workspace must not suppress the existing authorization reminder or delta.
+      // A stale audience or unavailable workspace must not suppress the other independent profile details.
       clear(ctx);
     }
   }
-  return { prepare, clear, observeRequester, requestHook, end: (id: string) => turns.delete(id) };
+  function authorized(ctx: PromptContext) {
+    return !!(permitted() && ctx.agentId && ctx.runId && privateTurn(ctx, ctx.agentId, ownerDeviceId, turns.get(ctx.runId)?.owner));
+  }
+  return { prepare, authorized, clear, observeRequester, requestHook, end: (id: string) => turns.delete(id), dispose: () => turns.clear() };
 }

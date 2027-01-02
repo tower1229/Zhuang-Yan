@@ -12,6 +12,16 @@ function externalInput(ctx: Pick<PromptContext, "inputProvenance" | "sessionKey"
     (!source.sourceChannel || source.sourceChannel === channel));
 }
 
+function matchingDelivery(ctx: OpenClawPluginToolContext) {
+  const route = ctx.deliveryContext;
+  if (!route) return true;
+  if (route.threadId != null || route.deliveryIntent || (route.channel && route.channel !== ctx.messageChannel) ||
+      (route.accountId && route.accountId !== (ctx.agentAccountId || "default"))) return false;
+  if (!route.to || route.to === ctx.requesterSenderId || route.to === ctx.sessionKey) return true;
+  return ctx.messageChannel === "webchat" && (route.to === "webchat" ||
+    (route.to === "dashboard" && ctx.sessionKey?.startsWith("agent:" + ctx.agentId + ":dashboard:")));
+}
+
 // The public tool factory sees senderIsOwner before the prompt hook. Keep
 // only the matching identity for this run, never the tool context or text.
 function identity(ctx: Pick<PromptContext, "agentId" | "sessionKey" | "sessionId" | "workspaceDir">,
@@ -22,14 +32,15 @@ function identity(ctx: Pick<PromptContext, "agentId" | "sessionKey" | "sessionId
 }
 
 export function toolOwner(ctx: OpenClawPluginToolContext): string | false | undefined {
-  if (ctx.senderIsOwner === false || ctx.sandboxed || ctx.backgroundRun || !externalInput(ctx, ctx.messageChannel)) return false;
+  if (ctx.senderIsOwner === false || ctx.sandboxed || ctx.backgroundRun || ctx.memoryFlush ||
+      !matchingDelivery(ctx) || !externalInput(ctx, ctx.messageChannel)) return false;
   if (ctx.memoryAudience && (ctx.memoryAudience.kind !== "owner-private" || ctx.memoryAudience.agentId !== ctx.agentId)) return false;
   if (ctx.senderIsOwner !== true) return;
   return identity(ctx, ctx.messageChannel, ctx.agentAccountId, ctx.requesterSenderId);
 }
 
 export function privateTurn(ctx: PromptContext, agentId: string, devicePin: string, owner?: string | false): boolean {
-  if (owner === false || ctx.agentId !== agentId || ctx.trigger !== "user" || ctx.jobId || ctx.sandboxed ||
+  if (owner === false || ctx.agentId !== agentId || ctx.trigger !== "user" || ctx.jobId || ctx.sandboxed || ctx.readOnly ||
       ctx.turnTainted || ctx.hookInvocation?.cacheOnly || !externalInput(ctx, ctx.channel)) return false;
   const { sender, chat } = ctx.channelContext ?? {};
   if (sender?.id && ctx.senderId && sender.id !== ctx.senderId) return false;

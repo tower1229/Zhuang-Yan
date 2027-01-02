@@ -1,4 +1,4 @@
-// Install the actual tarball in isolation, seed using the host, then test two Gateway sessions.
+// Install the actual tarball in isolation, check its registration, then test two Gateway sessions.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -41,6 +41,7 @@ const hostRoot = path.resolve(
   process.env.OPENCLAW_PACKAGE_ROOT || path.join(repoRoot, "node_modules", "openclaw"),
 );
 const hostVersion = JSON.parse(fs.readFileSync(path.join(hostRoot, "package.json"), "utf8")).version;
+console.log("[integration] OpenClaw " + hostVersion);
 const pluginApiRange = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"))
   .openclaw?.compat?.pluginApi;
 const semver = createRequire(path.join(hostRoot, "package.json"))("semver");
@@ -49,13 +50,14 @@ assert.ok(
   `OpenClaw host ${hostVersion} does not satisfy ${pluginApiRange}`,
 );
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v2-openclaw-int-"));
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "zy-v3-openclaw-int-"));
 const workspaceDir = path.join(tempDir, "agents", "main");
 const stateDir = path.join(tempDir, "state");
 const configPath = path.join(tempDir, "openclaw.json");
 const token = randomUUID();
 try {
   fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.mkdirSync(path.join(tempDir, 'agents', 'explicit-workspace'));
   fs.mkdirSync(stateDir, { recursive: true });
   // 1. npm pack
   const npmCli = [

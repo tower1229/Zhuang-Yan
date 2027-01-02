@@ -1,72 +1,51 @@
-# Zhuang-Yan · An interview for your OpenClaw persona
+# Zhuang-Yan · Persona interviews for OpenClaw
 
-[简体中文](README_ZH.md) · [Documentation](docs/README.md) · [Setup and recovery](docs/release-and-install.md) · [Integration guide](docs/protocols/interaction-preferences/v1/README.md)
+[简体中文](README_ZH.md) · [Installation and recovery](docs/release-and-install.md) · [Documentation](docs/README.md)
 
 <img src="assets/icon.png" alt="Zhuang-Yan" width="80" height="80" align="right">
 
-A guided semantic interview gives your companion a grounded origin, an age-appropriate life stage, a distinct voice, and everyday habits. A complete 5-dimension preference check describes **how you prefer to receive support** (and can be reused in one click on rebuild). An outgoing character can still give you space when you need it.
+Create a character with a history, a voice and a way of making decisions. OpenClaw loads the resulting workspace files in a new conversation. Your own name, preferences and notes stay separate from the character's creative brief.
 
-## First session
+## Start a private interview
 
-The native `persona-plugin` supports OpenClaw `>=2026.12.21`. The `2026.12.21` host needs Node.js `>=24.16.0 <25 || >=26.1.0`. Build from a trusted checkout and review the requested capabilities before installing.
+Build from a reviewed checkout using OpenClaw `>=2026.12.21` and a compatible Node.js version.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run pack:plugin
-openclaw plugins install ./persona-skill-2.0.0.tgz --accept-capabilities
-openclaw plugins list
+openclaw plugins install ./persona-skill-4.0.5.tgz --accept-capabilities
 ```
 
-For a restricted profile such as `coding`, append `persona_lifecycle_status`, `persona_lifecycle_doctor`, `persona_interview_advance`, `persona_commit_initialization` and `persona_rebuild_managed_profile` to the target agent's `tools.alsoAllow`. Keep existing restrictions. Restart the gateway and use a client that can handle plugin approvals. Confirming a preview locks sampling and starts the 5-stage draft. The host asks separately before writing to disk.
+Ask for a persona in your private WebChat, or start with `/persona init --en`. Add `--city CN/Wuxi` to choose a city. Ask for a rebuild or use `--rebuild` to replace a managed persona.
 
-1. Send `/persona init --en` or “initialize persona” in your private owner chat (including OpenClaw Dashboard private sessions). Stay in the same session. Ordinary conversation never starts an interview.
-2. Check which files will change. Existing targets trigger a rebuild: `SOUL.md` and `persona/PERSONA_PROFILE.md` are rewritten, while `IDENTITY.md`, `USER.md`, and `MEMORY.md` are targetedly patched to preserve external content. Confirm before continuing.
-3. Enter your 4-letter MBTI directly, pick gender (Male / Female), review the deterministic partner recommendation with 3 dynamic gender-accurate name suggestions (or refresh, enter a custom English/Chinese name, or override the MBTI), and enter an integer age (`16–99`).
-4. Complete the 5-dimension support reception preferences (<= 3 concise options per turn, or reuse your saved 5 preferences on rebuild), verify your preserved `USER.md` fields/Notes, and confirm the natural partner-perspective preview.
-5. After dual-layer quality gate preflight, approve the write in OpenClaw. Use `/persona status` to check progress and `/persona doctor` to check the files.
+1. Give your own MBTI, then choose the character's gender, personality type, name, age and five response preferences. You can give several answers together and leave personal details blank.
+2. Finishing the interview produces a draft for review. Inspect the character, ask for a comparison, or describe your edits. A rebuild leaves the existing persona active until you adopt its replacement. Ask for a specific line from the draft, such as what the character would say when disagreeing. Looking it up does not generate a new draft. If the host cannot verify draft delivery, the plugin keeps your answers without requesting generation.
+3. Tell the agent to use the version you just saw. Check `/persona status` and start a fresh conversation. If synchronization was interrupted, use `/persona recover`.
 
-**Preferences apply automatically after managed initialization.** Existing managed profiles with a valid block work on upgrade in eligible private chats (including Dashboard private sessions). No repeat interview, device pairing or extra access to the final model request is required. The standalone `clawhub install persona-skill` provides file guidance only. See [installation options](docs/release-and-install.md).
+Generation and quality review normally take one request each. A creative round allows up to four model requests including repairs and review retries. Charges may apply. The plugin sends character material to those calls. The main conversation and separate host requests can include interview history. Existing history, memories and life events can still influence future conversations.
 
-## Change a response
+The bundled Skill guides the interview. Standard `coding` and `full` profiles work independently of other plugins and require no additional tool grants. Explicit host restrictions remain in effect.
 
-When you say “I'm feeling low, but I don't know how to talk about it yet,” you may prefer “Take your time. I'm here.” Find the list in the current agent's `USER.md` and choose `reserved`. **Edit the existing line** if a list is already present.
+## What changes
+
+| File | After adopting a draft |
+| --- | --- |
+| `persona/PERSONA_PROFILE.md` | Exports stable facts. Imports ignore standalone and trailing HTML comments. Maximum 1 MiB |
+| `SOUL.md` | Replaces the character's story, voice, principles and boundaries |
+| `IDENTITY.md` | Updates 11 managed fields and preserves all other lines. Supply your own avatar and references |
+| `USER.md` | Changes only selected fields and explicitly added notes |
+
+New operations leave `MEMORY.md` untouched. [Legacy recovery](docs/release-and-install.md#故障恢复与升级) covers already approved operations from an earlier version. The agent can record settled personal decisions directly in PROFILE. Relocations also update the location fields on the identity card.
+
+## Adjust responses
+
+Edit one existing entry in the current Agent's `USER.md`. Keep one list.
 
 ```markdown
 - Support reception mode:
   - closeness_preference: reserved
 ```
 
-The next eligible private turn uses the new value. The other four choices control expression, pacing, emotional intensity and the opening response to a new concern. See [all five fields](docs/protocols/interaction-preferences/v1/README.md#fields) and a [complete block](docs/protocols/interaction-preferences/v1/examples/complete.md).
+Once a managed persona is synchronized, eligible private turns can use the preferences when permitted by the host. The current request takes precedence. The `proactive` value never authorizes outbound contact. See the [v1 fields and portable examples](docs/protocols/interaction-preferences/v1/README.md).
 
-Your current request takes priority. “Skip reassurance and analyze this” should lead straight to analysis. Editing a preference leaves `MEMORY.md` and the persona revision alone. Set `plugins.entries.persona-plugin.config.enableInteractionPreferences` to `false` to turn off this contribution, then restart the Gateway. [Controls and troubleshooting](docs/release-and-install.md#逐轮接收偏好).
-
-## What changes on disk
-
-| File | Purpose | Initialization or rebuild |
-| --- | --- | --- |
-| `persona/PERSONA_PROFILE.md` | Stable facts other tools can read | Rewritten |
-| `SOUL.md` | Pure-language voice, origin, judgments and boundaries | Rewritten |
-| `MEMORY.md` | Relationship state, effective support and patterns to avoid | Targeted patch inside `BEGIN/END` markers; external OpenClaw long-term memory survives |
-| `USER.md` | Preferred address, pronouns, timezone and 5-dim preferences | Targeted patch on managed fields & preferences; existing `Notes` survive |
-| `IDENTITY.md` | Identity details such as name, age, MBTI and city | Targeted patch on managed fields; `Avatar`, `Appearance` and other external lines survive |
-
-Users supply their primary avatar through the existing Stella-Selfie workflow. Zhuang-Yan never checks avatars or requests image generation. Routine evolution updates the managed record and exported profile. Relocation also updates identity location fields.
-
-Initialization, rebuild, legacy adoption and relocation check one [offline city catalog](assets/cities.md). Use `/persona init --city CN/成都` or specify a subdivision for namesakes, e.g. `US/NE/Hastings`. The catalog omits some real cities. Clarify an ambiguous or missing match before continuing. Her and Stella-Selfie can recheck the exported city ID without sending the location to a geocoder.
-
-## Pair with Her
-
-Zhuang-Yan works independently. When [Her](https://github.com/tower1229/Her) is present, Zhuang-Yan guides interaction while Her supplies timeline facts. A successful initialization or rebuild can seed the first scene. Durable changes such as a move or a new job follow a separate [evolution contract](docs/persona-skill-design.md#长期变化如何生效).
-
-Proactive greetings in Her start disabled. Once enabled, greetings must pass recipient, consent and timing checks. Her reads only expression, closeness and intensity. Preferences never authorize contact. Other applications can independently implement any subset of [Interaction Preferences v1](docs/protocols/interaction-preferences/v1/README.md).
-
-For interviews started by `/persona init`, the updated plugins share an in-process marker for the current run. Her skips scene generation and extraction for interview turns. Other sessions are unaffected. No interview answers are shared. Interview guidance asks the assistant to describe the current step when asked what it is doing and defer photos until the interview ends. Small talk never grants overwrite consent.
-
-## Next steps
-
-- [Select a city, adopt a profile or resume an interrupted interview](docs/release-and-install.md)
-- [From interview to behavior and private chat scope](docs/persona-skill-design.md)
-- [Compare responses to the same situation](docs/persona-initialization-evaluation.md#37-接收偏好-ab-差异)
-- [Maintenance and tests](docs/README.md#维护与验收) · [Repository](https://github.com/tower1229/Zhuang-Yan) · [Issues](https://github.com/tower1229/Zhuang-Yan/issues) · [MIT-0](LICENSE)
-
-> The name comes from Zhuang Yan in *The Three-Body Problem*. What we hope to capture is an everyday kind of understanding, someone who respects your silence and takes your concerns seriously.
+[Development checks](docs/release-and-install.md#维护者检查) · [License](LICENSE)
